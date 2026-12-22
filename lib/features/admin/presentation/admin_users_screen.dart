@@ -1,9 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/admin_provider.dart';
+import '../../../core/providers/auth_provider.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_loading_indicator.dart';
 
@@ -79,13 +81,312 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     }
   }
 
-  void _showAddUserSheet() {
-    final nomController = TextEditingController();
-    final emailController = TextEditingController();
-    final telController = TextEditingController();
-    final cnoptController = TextEditingController();
+  Widget _buildSelectorBox({
+    required String hint,
+    required String? selectedLabel,
+    required IconData icon,
+    required VoidCallback? onTap,
+  }) {
+    final hasSelection = selectedLabel != null && selectedLabel.isNotEmpty;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: hasSelection ? AppColors.primaryGreen : const Color(0xFFE2E8F0),
+            width: hasSelection ? 1.4 : 1.0,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: hasSelection
+                    ? AppColors.primaryGreen.withValues(alpha: 0.14)
+                    : const Color(0xFFEFF4F8),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(
+                icon,
+                size: 16,
+                color: hasSelection ? AppColors.primaryGreen : const Color(0xFF64748B),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                hasSelection ? selectedLabel : hint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: hasSelection ? FontWeight.w800 : FontWeight.w500,
+                  color: hasSelection ? AppColors.forestGreen : AppColors.textMuted,
+                ),
+              ),
+            ),
+            const Icon(LucideIcons.chevronDown, size: 18, color: AppColors.forestGreen),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showSearchablePickerSheet<T>({
+    required BuildContext parentContext,
+    required String title,
+    required String searchHint,
+    required IconData itemIcon,
+    required List<T> items,
+    required String Function(T) labelBuilder,
+    required bool Function(T) isSelectedBuilder,
+    required void Function(T) onSelect,
+  }) {
+    final searchCtrl = TextEditingController();
+    String currentQuery = '';
+
+    showModalBottomSheet(
+      context: parentContext,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (modalCtx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final filtered = items.where((item) {
+            if (currentQuery.isEmpty) return true;
+            return labelBuilder(item).toLowerCase().contains(currentQuery.toLowerCase());
+          }).toList();
+
+          return Container(
+            height: MediaQuery.of(parentContext).size.height * 0.72,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: AppColors.primaryGreen.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(itemIcon, size: 20, color: AppColors.primaryGreen),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.forestGreen,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(modalCtx),
+                        icon: const Icon(LucideIcons.x, size: 20, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: TextField(
+                      controller: searchCtrl,
+                      onChanged: (q) => setModalState(() => currentQuery = q.trim()),
+                      decoration: InputDecoration(
+                        hintText: searchHint,
+                        hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                        prefixIcon: const Icon(LucideIcons.search, size: 18, color: AppColors.primaryGreen),
+                        suffixIcon: currentQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(LucideIcons.x, size: 16, color: Color(0xFF94A3B8)),
+                                onPressed: () {
+                                  searchCtrl.clear();
+                                  setModalState(() => currentQuery = '');
+                                },
+                              )
+                            : null,
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(LucideIcons.searchX, size: 38, color: Color(0xFFCBD5E1)),
+                              const SizedBox(height: 10),
+                              Text(
+                                currentQuery.isEmpty
+                                    ? 'Aucune donnée disponible.'
+                                    : 'Aucun résultat pour "$currentQuery".',
+                                style: const TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                          itemBuilder: (c, i) {
+                            final item = filtered[i];
+                            final isSelected = isSelectedBuilder(item);
+                            final label = labelBuilder(item);
+                            return ListTile(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              tileColor: isSelected ? AppColors.primaryGreen.withValues(alpha: 0.08) : null,
+                              leading: Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? AppColors.primaryGreen.withValues(alpha: 0.16)
+                                      : const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(
+                                  itemIcon,
+                                  color: isSelected ? AppColors.primaryGreen : const Color(0xFF64748B),
+                                  size: 18,
+                                ),
+                              ),
+                              title: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                  color: isSelected ? AppColors.primaryGreen : AppColors.forestGreen,
+                                ),
+                              ),
+                              trailing: isSelected
+                                  ? const Icon(LucideIcons.check, color: AppColors.primaryGreen, size: 18)
+                                  : const Icon(LucideIcons.chevronRight, color: Color(0xFFCBD5E1), size: 16),
+                              onTap: () {
+                                Navigator.pop(modalCtx);
+                                onSelect(item);
+                              },
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _showAddUserSheet() => _showUserFormSheet();
+
+  void _showEditUserSheet(Map<String, dynamic> u) => _showUserFormSheet(existingUser: u);
+
+  Future<void> _showUserFormSheet({Map<String, dynamic>? existingUser}) async {
+    final isEdit = existingUser != null;
+    final auth = context.read<AuthProvider>();
+    final admin = context.read<AdminProvider>();
+    final currentUser = auth.currentUser;
+    final isRegional = currentUser?.idRole == 4;
+
+    final int? userId = isEdit ? int.tryParse(existingUser['id']?.toString() ?? '') : null;
+
+    // Preload regional or global gouvernorats & TB de gardes
+    List<Map<String, dynamic>> gouvOptions = [];
+    List<Map<String, dynamic>> zoneOptions = [];
+    Map<String, dynamic> fullUserMap = existingUser != null ? Map<String, dynamic>.from(existingUser) : {};
+    final Set<int> selectedRegionalGouvs = {};
+
+    try {
+      if (isRegional && currentUser?.id != null) {
+        gouvOptions = await admin.fetchUserGouvernorats(currentUser!.id!);
+        zoneOptions = await admin.fetchUserZonesGardes(currentUser.id!);
+      } else {
+        await admin.fetchGouvernorats();
+        await admin.fetchTbGardes();
+        gouvOptions = admin.gouvernorats;
+        zoneOptions = admin.tbGardes;
+      }
+
+      if (isEdit && userId != null && userId > 0) {
+        final details = await admin.fetchUserDetailsById(userId);
+        if (details != null) {
+          if (details['user'] is Map) {
+            fullUserMap = {
+              ...fullUserMap,
+              ...Map<String, dynamic>.from(details['user'] as Map),
+            };
+          } else {
+            fullUserMap = {...fullUserMap, ...details};
+          }
+          if (details['gouvernorats'] is List) {
+            for (final g in (details['gouvernorats'] as List)) {
+              if (g is Map) {
+                final gId = int.tryParse((g['value'] ?? g['id'] ?? g['id_gouvernorat'] ?? '0').toString()) ?? 0;
+                if (gId > 0) selectedRegionalGouvs.add(gId);
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    final nomController = TextEditingController(text: (fullUserMap['nom'] ?? '').toString());
+    final nomArController = TextEditingController(text: (fullUserMap['nom_ar'] ?? fullUserMap['nomAr'] ?? '').toString());
+    final emailController = TextEditingController(text: (fullUserMap['email'] ?? fullUserMap['login'] ?? '').toString());
+    final loginController = TextEditingController(text: (fullUserMap['login'] ?? fullUserMap['email'] ?? '').toString());
+    final telController = TextEditingController(text: (fullUserMap['tel'] ?? '').toString());
+    final cnoptController = TextEditingController(text: (fullUserMap['tva'] ?? fullUserMap['num_cnopt'] ?? '').toString());
+    final adresseController = TextEditingController(text: (fullUserMap['adresse'] ?? '').toString());
+    final adresseArController = TextEditingController(text: (fullUserMap['adresse_ar'] ?? fullUserMap['adresseAr'] ?? '').toString());
+    final latController = TextEditingController(text: (fullUserMap['lat'] ?? '').toString());
+    final lngController = TextEditingController(text: (fullUserMap['lng'] ?? '').toString());
     final passwordController = TextEditingController();
-    int selectedRole = 2; // Default Pharmacien
+
+    int selectedRole = isRegional
+        ? 2
+        : (int.tryParse((fullUserMap['id_role'] ?? fullUserMap['role'] ?? '2').toString()) ?? 2);
+    int selectedJourNuit = int.tryParse((fullUserMap['type'] ?? fullUserMap['jourNuit'] ?? '1').toString()) ?? 1;
+    int? selectedGouvId = int.tryParse((fullUserMap['id_gouvernorat'] ?? '').toString());
+    int? selectedZoneId = int.tryParse((fullUserMap['id_garde'] ?? fullUserMap['id_zonegarde'] ?? '').toString());
     bool isSubmitting = false;
 
     showModalBottomSheet(
@@ -93,432 +394,545 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setSheetState) => Container(
-          padding: EdgeInsets.only(
-            left: 20,
-            right: 20,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Row(
-                      children: [
-                        Icon(LucideIcons.userPlus, color: AppColors.primaryGreen, size: 22),
-                        SizedBox(width: 8),
-                        Text(
-                          'Ajouter un utilisateur',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.forestGreen,
+        builder: (context, setSheetState) {
+          final validGouvIds = gouvOptions
+              .map((g) => int.tryParse((g['id'] ?? g['value'] ?? '0').toString()) ?? 0)
+              .where((id) => id > 0)
+              .toSet();
+          if (selectedGouvId != null && !validGouvIds.contains(selectedGouvId)) {
+            selectedGouvId = null;
+          }
+
+          final validZoneIds = zoneOptions
+              .map((z) => int.tryParse((z['id'] ?? z['value'] ?? '0').toString()) ?? 0)
+              .where((id) => id > 0)
+              .toSet();
+          if (selectedZoneId != null && !validZoneIds.contains(selectedZoneId)) {
+            selectedZoneId = null;
+          }
+
+          String? selectedGouvLabel;
+          if (selectedGouvId != null) {
+            for (final g in gouvOptions) {
+              final gid = int.tryParse((g['id'] ?? g['value'] ?? '0').toString()) ?? 0;
+              if (gid == selectedGouvId) {
+                selectedGouvLabel = (g['nom'] ?? g['designation'] ?? g['label'] ?? 'Gouvernorat').toString();
+                break;
+              }
+            }
+          }
+
+          String? selectedZoneLabel;
+          if (selectedZoneId != null) {
+            for (final z in zoneOptions) {
+              final zid = int.tryParse((z['id'] ?? z['value'] ?? '0').toString()) ?? 0;
+              if (zid == selectedZoneId) {
+                selectedZoneLabel = (z['nom_zone'] ?? z['designation'] ?? z['nom'] ?? z['label'] ?? 'Zone').toString();
+                break;
+              }
+            }
+          }
+
+          return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.88,
+            ),
+            padding: EdgeInsets.only(
+              left: 20,
+              right: 20,
+              top: 20,
+              bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+            ),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            isEdit ? LucideIcons.pencil : LucideIcons.userPlus,
+                            color: isEdit ? Colors.amber : AppColors.primaryGreen,
+                            size: 22,
                           ),
+                          const SizedBox(width: 8),
+                          Text(
+                            isEdit ? 'Modifier l\'utilisateur' : 'Ajouter un utilisateur',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.forestGreen,
+                            ),
+                          ),
+                        ],
+                      ),
+                      IconButton(
+                        icon: const Icon(LucideIcons.x, size: 20),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Role Dropdown (Hidden for Regional id_role == 4, matching AjouterUser.jsx)
+                  if (!isRegional) ...[
+                    const Text('Rôle *', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: BoxDecoration(
+                        color: AppColors.scaffoldBackground,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.borderGray),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<int>(
+                          value: [1, 2, 3, 4, 5, 6, 7].contains(selectedRole) ? selectedRole : 2,
+                          isExpanded: true,
+                          items: const [
+                            DropdownMenuItem(value: 1, child: Text('Administrateur')),
+                            DropdownMenuItem(value: 2, child: Text('Pharmacien (Titulaire)')),
+                            DropdownMenuItem(value: 3, child: Text('Patient')),
+                            DropdownMenuItem(value: 4, child: Text('Conseil Régional')),
+                            DropdownMenuItem(value: 5, child: Text('Industrie')),
+                            DropdownMenuItem(value: 6, child: Text('Grossiste')),
+                            DropdownMenuItem(value: 7, child: Text('Jeune Pharmacie (Remplaçant)')),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) setSheetState(() => selectedRole = val);
+                          },
                         ),
-                      ],
+                      ),
                     ),
-                    IconButton(
-                      icon: const Icon(LucideIcons.x, size: 20),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
+                    const SizedBox(height: 12),
                   ],
-                ),
-                const SizedBox(height: 16),
 
-                // Role Dropdown
-                const Text('Rôle *', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: AppColors.scaffoldBackground,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.borderGray),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      value: selectedRole,
-                      isExpanded: true,
-                      items: const [
-                        DropdownMenuItem(value: 2, child: Text('Pharmacien (Titulaire)')),
-                        DropdownMenuItem(value: 3, child: Text('Patient')),
-                        DropdownMenuItem(value: 4, child: Text('Conseil Régional')),
-                        DropdownMenuItem(value: 7, child: Text('Jeune Pharmacie (Remplaçant)')),
-                        DropdownMenuItem(value: 1, child: Text('Administrateur')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) setSheetState(() => selectedRole = val);
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // Nom
-                TextField(
-                  controller: nomController,
-                  decoration: InputDecoration(
-                    labelText: 'Nom et prénom *',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Email / Login
-                TextField(
-                  controller: emailController,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: InputDecoration(
-                    labelText: 'Email / Login *',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Password
-                TextField(
-                  controller: passwordController,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: 'Mot de passe *',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Téléphone
-                TextField(
-                  controller: telController,
-                  keyboardType: TextInputType.phone,
-                  decoration: InputDecoration(
-                    labelText: 'Téléphone',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // N° CNOPT (if pharmacist)
-                if (selectedRole == 2 || selectedRole == 7) ...[
+                  // Nom
                   TextField(
-                    controller: cnoptController,
+                    controller: nomController,
                     decoration: InputDecoration(
-                      labelText: 'Numéro CNOPT',
+                      labelText: 'Nom et prénom *',
                       filled: true,
                       fillColor: AppColors.scaffoldBackground,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
                     ),
                   ),
                   const SizedBox(height: 10),
-                ],
 
-                const SizedBox(height: 16),
-
-                // Submit button
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: ElevatedButton(
-                    onPressed: isSubmitting
-                        ? null
-                        : () async {
-                            final nom = nomController.text.trim();
-                            final email = emailController.text.trim();
-                            final pwd = passwordController.text.trim();
-                            final tel = telController.text.trim();
-                            final cnopt = cnoptController.text.trim();
-
-                            if (nom.isEmpty) {
-                              AppToast.showError('Nom et prénom est obligatoire');
-                              return;
-                            }
-                            if (email.isEmpty || !email.contains('@')) {
-                              AppToast.showError('E-mail invalide');
-                              return;
-                            }
-                            if (pwd.length < 6) {
-                              AppToast.showError('Le mot de passe doit comporter au moins 6 caractères.');
-                              return;
-                            }
-
-                            setSheetState(() => isSubmitting = true);
-                            Navigator.pop(ctx);
-                            final result = await context.read<AdminProvider>().addUser({
-                              'nom': nom,
-                              'login': email,
-                              'email': email,
-                              'tel': tel,
-                              'role': selectedRole,
-                              'id_role': selectedRole,
-                              'num_cnopt': cnopt,
-                              'tva': cnopt,
-                              'password': pwd,
-                              'etat': 1,
-                            });
-                            if (mounted) {
-                              if (result.success) {
-                                AppToast.showSuccess(result.message);
-                              } else {
-                                AppToast.showError(result.message);
-                              }
-                            }
-                          },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryGreen,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      elevation: 0,
+                  // Pharmacien specific fields (Identique AjouterUser.jsx role == 2)
+                  if (selectedRole == 2) ...[
+                    TextField(
+                      controller: nomArController,
+                      decoration: InputDecoration(
+                        labelText: 'Nom en arabe',
+                        filled: true,
+                        fillColor: AppColors.scaffoldBackground,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                      ),
                     ),
-                    child: isSubmitting
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                          )
-                        : const Text('Enregistrer l\'utilisateur', style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+                    const SizedBox(height: 10),
 
-  void _showEditUserSheet(Map<String, dynamic> u) {
-    final id = u['id'];
-    final nomController = TextEditingController(text: u['nom']?.toString() ?? '');
-    final emailController = TextEditingController(text: (u['login'] ?? u['email'] ?? '').toString());
-    final telController = TextEditingController(text: u['tel']?.toString() ?? '');
-    final cnoptController = TextEditingController(text: (u['num_cnopt'] ?? u['tva'] ?? '').toString());
-    final passwordController = TextEditingController();
-    int selectedRole = int.tryParse(u['id_role']?.toString() ?? u['role']?.toString() ?? '2') ?? 2;
-    bool isSubmitting = false;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setSheetState) => Container(
-          padding: EdgeInsets.only(
-            left: 20,
-            right: 20,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Row(
+                    // Type Jour / Nuit
+                    const Text('Type (Jour / Nuit) *', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    Row(
                       children: [
-                        Icon(LucideIcons.pencil, color: Colors.amber, size: 22),
-                        SizedBox(width: 8),
-                        Text(
-                          'Modifier l\'utilisateur',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.forestGreen,
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => setSheetState(() => selectedJourNuit = 1),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              decoration: BoxDecoration(
+                                color: selectedJourNuit == 1 ? const Color(0xFFDCFCE7) : AppColors.scaffoldBackground,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: selectedJourNuit == 1 ? AppColors.primaryGreen : AppColors.borderGray,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    LucideIcons.sun,
+                                    size: 16,
+                                    color: selectedJourNuit == 1 ? AppColors.forestGreen : AppColors.textMuted,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Jour',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: selectedJourNuit == 1 ? AppColors.forestGreen : AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => setSheetState(() => selectedJourNuit = 2),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              decoration: BoxDecoration(
+                                color: selectedJourNuit == 2 ? const Color(0xFFDCFCE7) : AppColors.scaffoldBackground,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: selectedJourNuit == 2 ? AppColors.primaryGreen : AppColors.borderGray,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    LucideIcons.moon,
+                                    size: 16,
+                                    color: selectedJourNuit == 2 ? AppColors.forestGreen : AppColors.textMuted,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Nuit',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: selectedJourNuit == 2 ? AppColors.forestGreen : AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
-                    IconButton(
-                      icon: const Icon(LucideIcons.x, size: 20),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
+                    const SizedBox(height: 10),
 
-                // Role Dropdown
-                const Text('Rôle', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: AppColors.scaffoldBackground,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.borderGray),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      value: selectedRole,
-                      isExpanded: true,
-                      items: const [
-                        DropdownMenuItem(value: 2, child: Text('Pharmacien (Titulaire)')),
-                        DropdownMenuItem(value: 3, child: Text('Patient')),
-                        DropdownMenuItem(value: 4, child: Text('Conseil Régional')),
-                        DropdownMenuItem(value: 7, child: Text('Jeune Pharmacie (Remplaçant)')),
-                        DropdownMenuItem(value: 1, child: Text('Administrateur')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) setSheetState(() => selectedRole = val);
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // Nom
-                TextField(
-                  controller: nomController,
-                  decoration: InputDecoration(
-                    labelText: 'Nom et prénom *',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Email
-                TextField(
-                  controller: emailController,
-                  decoration: InputDecoration(
-                    labelText: 'Email / Login *',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Téléphone
-                TextField(
-                  controller: telController,
-                  decoration: InputDecoration(
-                    labelText: 'Téléphone',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // N° CNOPT
-                TextField(
-                  controller: cnoptController,
-                  decoration: InputDecoration(
-                    labelText: 'Numéro CNOPT',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Nouveau Mot de passe (optionnel)
-                TextField(
-                  controller: passwordController,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: 'Nouveau mot de passe (optionnel)',
-                    hintText: 'Laisser vide pour ne pas modifier',
-                    filled: true,
-                    fillColor: AppColors.scaffoldBackground,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // Save button
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: ElevatedButton(
-                    onPressed: isSubmitting
-                        ? null
-                        : () async {
-                            final nom = nomController.text.trim();
-                            final email = emailController.text.trim();
-                            final pwd = passwordController.text.trim();
-                            final tel = telController.text.trim();
-                            final cnopt = cnoptController.text.trim();
-
-                            if (nom.isEmpty) {
-                              AppToast.showError('Nom et prénom est obligatoire');
-                              return;
-                            }
-                            if (email.isEmpty || !email.contains('@')) {
-                              AppToast.showError('E-mail invalide');
-                              return;
-                            }
-                            if (pwd.isNotEmpty && pwd.length < 6) {
-                              AppToast.showError('Le mot de passe doit comporter au moins 6 caractères.');
-                              return;
-                            }
-
-                            setSheetState(() => isSubmitting = true);
-                            Navigator.pop(ctx);
-                            final result = await context.read<AdminProvider>().updateUser({
-                              ...u,
-                              'id': id,
-                              'id_user': id,
-                              'nom': nom,
-                              'login': email,
-                              'email': email,
-                              'tel': tel,
-                              'id_role': selectedRole,
-                              'role': selectedRole,
-                              'num_cnopt': cnopt,
-                              'tva': cnopt,
-                              if (pwd.isNotEmpty) 'password': pwd,
-                            });
-                            if (mounted) {
-                              if (result.success) {
-                                AppToast.showSuccess(result.message);
-                              } else {
-                                AppToast.showError(result.message);
-                              }
-                            }
+                    // Gouvernorat Selector
+                    if (gouvOptions.isNotEmpty) ...[
+                      const Text('Gouvernorat *', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 6),
+                      _buildSelectorBox(
+                        hint: 'Sélectionner un gouvernorat',
+                        selectedLabel: selectedGouvLabel,
+                        icon: LucideIcons.building2,
+                        onTap: () => _showSearchablePickerSheet<Map<String, dynamic>>(
+                          parentContext: context,
+                          title: 'Sélectionner un gouvernorat',
+                          searchHint: 'Rechercher un gouvernorat...',
+                          itemIcon: LucideIcons.building2,
+                          items: gouvOptions,
+                          labelBuilder: (g) => (g['nom'] ?? g['designation'] ?? g['label'] ?? 'Gouvernorat').toString(),
+                          isSelectedBuilder: (g) =>
+                              (int.tryParse((g['id'] ?? g['value'] ?? '0').toString()) ?? 0) == selectedGouvId,
+                          onSelect: (g) {
+                            final gId = int.tryParse((g['id'] ?? g['value'] ?? '0').toString()) ?? 0;
+                            if (gId > 0) setSheetState(() => selectedGouvId = gId);
                           },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryGreen,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      elevation: 0,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+
+                    // TB de Garde Selector (only when Type == 1 Jour, matching AjouterUser.jsx)
+                    if (selectedJourNuit == 1 && zoneOptions.isNotEmpty) ...[
+                      const Text('TB de garde', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 6),
+                      _buildSelectorBox(
+                        hint: 'Sélectionner un TB de garde',
+                        selectedLabel: selectedZoneLabel,
+                        icon: LucideIcons.mapPin,
+                        onTap: () => _showSearchablePickerSheet<Map<String, dynamic>>(
+                          parentContext: context,
+                          title: 'Sélectionner un tableau de garde',
+                          searchHint: 'Rechercher une zone (ex: La Marsa, Manar…)',
+                          itemIcon: LucideIcons.mapPin,
+                          items: zoneOptions,
+                          labelBuilder: (z) => (z['nom_zone'] ?? z['designation'] ?? z['nom'] ?? z['label'] ?? 'Zone').toString(),
+                          isSelectedBuilder: (z) =>
+                              (int.tryParse((z['id'] ?? z['value'] ?? '0').toString()) ?? 0) == selectedZoneId,
+                          onSelect: (z) {
+                            final zId = int.tryParse((z['id'] ?? z['value'] ?? '0').toString()) ?? 0;
+                            if (zId > 0) setSheetState(() => selectedZoneId = zId);
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                  ],
+
+                  // Conseil Régional multi-gouvernorat selection (Identique AjouterUser.jsx role == 4)
+                  if (selectedRole == 4 && gouvOptions.isNotEmpty) ...[
+                    const Text('Gouvernorats assignés *', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.scaffoldBackground,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.borderGray),
+                      ),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: gouvOptions.map((g) {
+                          final gId = int.tryParse((g['id'] ?? g['value'] ?? '0').toString()) ?? 0;
+                          final gNom = (g['nom'] ?? g['designation'] ?? g['label'] ?? 'Gouvernorat').toString();
+                          final isSelected = selectedRegionalGouvs.contains(gId);
+                          return FilterChip(
+                            label: Text(gNom, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                            selected: isSelected,
+                            selectedColor: const Color(0xFFDCFCE7),
+                            checkmarkColor: AppColors.forestGreen,
+                            onSelected: (sel) {
+                              setSheetState(() {
+                                if (sel) {
+                                  selectedRegionalGouvs.add(gId);
+                                } else {
+                                  selectedRegionalGouvs.remove(gId);
+                                }
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
                     ),
-                    child: isSubmitting
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                          )
-                        : const Text('Enregistrer les modifications', style: TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // N° CNOPT (if pharmacist / jeune pharmacien)
+                  if (selectedRole == 2 || selectedRole == 7) ...[
+                    TextField(
+                      controller: cnoptController,
+                      decoration: InputDecoration(
+                        labelText: 'Numéro CNOPT *',
+                        filled: true,
+                        fillColor: AppColors.scaffoldBackground,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // Téléphone
+                  TextField(
+                    controller: telController,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: selectedRole == 2 ? 'Téléphone *' : 'Téléphone',
+                      filled: true,
+                      fillColor: AppColors.scaffoldBackground,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 10),
+
+                  // Adresse & Coordonnées GPS (if pharmacist role == 2)
+                  if (selectedRole == 2) ...[
+                    TextField(
+                      controller: adresseController,
+                      decoration: InputDecoration(
+                        labelText: 'Adresse',
+                        filled: true,
+                        fillColor: AppColors.scaffoldBackground,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: adresseArController,
+                      decoration: InputDecoration(
+                        labelText: 'Adresse en arabe',
+                        filled: true,
+                        fillColor: AppColors.scaffoldBackground,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: latController,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                            decoration: InputDecoration(
+                              labelText: 'Latitude *',
+                              filled: true,
+                              fillColor: AppColors.scaffoldBackground,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: lngController,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                            decoration: InputDecoration(
+                              labelText: 'Longitude *',
+                              filled: true,
+                              fillColor: AppColors.scaffoldBackground,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // Email & Login
+                  TextField(
+                    controller: emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    onChanged: (val) {
+                      if (loginController.text.trim().isEmpty || loginController.text == emailController.text) {
+                        loginController.text = val;
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'E-mail *',
+                      filled: true,
+                      fillColor: AppColors.scaffoldBackground,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: loginController,
+                    decoration: InputDecoration(
+                      labelText: 'Login *',
+                      filled: true,
+                      fillColor: AppColors.scaffoldBackground,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Password
+                  TextField(
+                    controller: passwordController,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: isEdit ? 'Nouveau mot de passe (optionnel)' : 'Mot de passe *',
+                      hintText: isEdit ? 'Laisser vide pour ne pas modifier' : null,
+                      filled: true,
+                      fillColor: AppColors.scaffoldBackground,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+
+                  // Submit button
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: ElevatedButton(
+                      onPressed: isSubmitting
+                          ? null
+                          : () async {
+                              final nom = nomController.text.trim();
+                              final email = emailController.text.trim();
+                              final login = loginController.text.trim().isNotEmpty
+                                  ? loginController.text.trim()
+                                  : email;
+                              final pwd = passwordController.text.trim();
+                              final tel = telController.text.trim();
+                              final cnopt = cnoptController.text.trim();
+
+                              if (nom.isEmpty) {
+                                AppToast.showError('Nom et prénom est obligatoire');
+                                return;
+                              }
+                              if (email.isEmpty || !email.contains('@')) {
+                                AppToast.showError('E-mail invalide');
+                                return;
+                              }
+                              if (!isEdit && pwd.length < 6) {
+                                AppToast.showError('Le mot de passe doit comporter au moins 6 caractères.');
+                                return;
+                              }
+                              if (isEdit && pwd.isNotEmpty && pwd.length < 6) {
+                                AppToast.showError('Le mot de passe doit comporter au moins 6 caractères.');
+                                return;
+                              }
+
+                              setSheetState(() => isSubmitting = true);
+                              Navigator.pop(ctx);
+
+                              final payload = <String, dynamic>{
+                                ...fullUserMap,
+                                if (isEdit && userId != null) 'id': userId,
+                                if (isEdit && userId != null) 'id_user': userId,
+                                'nom': nom,
+                                'nomAr': nomArController.text.trim(),
+                                'nom_ar': nomArController.text.trim(),
+                                'login': login,
+                                'email': email,
+                                'tel': tel,
+                                'role': selectedRole,
+                                'id_role': selectedRole,
+                                'num_cnopt': cnopt,
+                                'tva': cnopt,
+                                'jourNuit': selectedJourNuit,
+                                'type': selectedJourNuit,
+                                'id_gouvernorat': selectedGouvId,
+                                'id_zonegarde': selectedJourNuit == 1 ? selectedZoneId : null,
+                                'adresse': adresseController.text.trim(),
+                                'adresseAr': adresseArController.text.trim(),
+                                'adresse_ar': adresseArController.text.trim(),
+                                'lat': latController.text.trim(),
+                                'lng': lngController.text.trim(),
+                                if (selectedRole == 4)
+                                  'gardes': selectedRegionalGouvs.map((gId) => {'id_gouvernorat': gId}).toList(),
+                                if (pwd.isNotEmpty) 'password': pwd,
+                                'etat': fullUserMap['etat'] ?? 1,
+                              };
+
+                              final result = isEdit
+                                  ? await admin.updateUser(payload)
+                                  : await admin.addUser(payload);
+
+                              if (mounted) {
+                                if (result.success) {
+                                  AppToast.showSuccess(result.message);
+                                } else {
+                                  AppToast.showError(result.message);
+                                }
+                              }
+                            },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryGreen,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        elevation: 0,
+                      ),
+                      child: isSubmitting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                            )
+                          : Text(
+                              isEdit ? 'Enregistrer les modifications' : 'Enregistrer l\'utilisateur',
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

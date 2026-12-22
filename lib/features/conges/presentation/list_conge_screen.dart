@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -23,6 +24,10 @@ class ListCongeScreen extends StatefulWidget {
 }
 
 class _ListCongeScreenState extends State<ListCongeScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+  int _selectedStatusFilter = -1; // -1: Tous, 0: En attente, 1: Validé, 2: Refusé
+
   @override
   void initState() {
     super.initState();
@@ -31,13 +36,101 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
     });
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _confirmChangeStatus(CongeItem item, int newStatus) {
+    final isValider = newStatus == 1;
+    final actionText = isValider ? 'valider' : 'refuser';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: (isValider ? const Color(0xFF22C55E) : const Color(0xFFEF4444)).withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                isValider ? LucideIcons.checkCircle2 : LucideIcons.xCircle,
+                color: isValider ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                isValider ? 'Valider la demande' : 'Refuser la demande',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Color(0xFF163820)),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Êtes-vous sûr de vouloir $actionText cette demande de congé ?',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              "Un email sera envoyé au pharmacien pour l'informer de la décision.",
+              style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w700)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final ok = await context.read<CongeProvider>().changeCongeStatus(item.id, newStatus);
+              if (!mounted) return;
+              if (ok) {
+                AppToast.showSuccess(
+                  isValider ? 'Congé validé avec succès' : 'Congé refusé avec succès',
+                  context,
+                );
+              } else {
+                AppToast.showError('Erreur lors de la mise à jour du statut.', context);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: isValider ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: Text(
+              isValider ? 'Oui, valider' : 'Oui, refuser',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _onBottomNavTapped(int index) {
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushNamedAndRemoveUntil(context, AppRoutes.homePharmacien, (r) => false);
+      Navigator.pushNamedAndRemoveUntil(context, user?.homeRoute ?? AppRoutes.homePharmacien, (r) => false);
     } else if (index == 1) {
       Navigator.pushNamed(context, AppRoutes.actualites);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -266,7 +359,7 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
                       ),
                       child: TextField(
                         controller: cnoptController,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           prefixIcon: Icon(LucideIcons.badgeCheck, size: 18, color: Color(0xFF71A246)),
                           hintText: 'Saisir le numéro CNOPT (ex: 12345)',
                           hintStyle: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
@@ -406,7 +499,7 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
                     child: TextField(
                       controller: descController,
                       maxLines: 3,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         hintText: 'Précisez le motif de votre demande...',
                         hintStyle: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
                         contentPadding: EdgeInsets.all(14),
@@ -611,255 +704,526 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
 
   void _showAddCongeModal() => _showAddEditCongeModal();
 
-  void _showCongeDetailsModal(CongeItem item) {
+  void _showFullScreenImage(String imageUrl) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 5.0,
+                    child: CachedNetworkImage(
+                      imageUrl: imageUrl,
+                      width: double.infinity,
+                      height: double.infinity,
+                      fit: BoxFit.contain,
+                      placeholder: (_, __) => const Center(
+                        child: CircularProgressIndicator(color: Colors.white),
+                      ),
+                      errorWidget: (_, __, ___) => const Center(
+                        child: Icon(LucideIcons.imageOff, color: Colors.white54, size: 48),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 12,
+                  left: 16,
+                  right: 16,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.zoomIn, color: Colors.white70, size: 15),
+                            SizedBox(width: 6),
+                            Text(
+                              'Pincez pour zoomer',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () => Navigator.of(ctx).pop(),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(color: Colors.white24),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(LucideIcons.x, color: Colors.white, size: 16),
+                              SizedBox(width: 6),
+                              Text(
+                                'Fermer',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showCongeDetailsModal(CongeItem initialItem) {
+    final user = context.read<AuthProvider>().currentUser;
+    final isRegional = user?.idRole == 4 || user?.idRole == 1;
+    CongeItem item = initialItem;
+    bool fetchedFull = false;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: EdgeInsets.only(
-          top: 14,
-          left: 20,
-          right: 20,
-          bottom: MediaQuery.of(ctx).padding.bottom + 26,
-        ),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFCBD5E1),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) {
+          if (!fetchedFull) {
+            fetchedFull = true;
+            context.read<CongeProvider>().getCongeById(initialItem.id).then((full) {
+              if (full != null && modalCtx.mounted) {
+                setModalState(() => item = full);
+              }
+            });
+          }
 
-              // Header
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          return Container(
+            padding: EdgeInsets.only(
+              top: 14,
+              left: 20,
+              right: 20,
+              bottom: MediaQuery.of(ctx).padding.bottom + 26,
+            ),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Header
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF71A246).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              item.typeConge == 2 ? LucideIcons.userCheck : LucideIcons.doorClosed,
+                              color: const Color(0xFF71A246),
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.typeLabel,
+                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Color(0xFF163820)),
+                              ),
+                              const SizedBox(height: 2),
+                              const Text('Détails de la demande', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                            ],
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: item.statusColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: item.statusColor.withValues(alpha: 0.3)),
+                        ),
+                        child: Text(
+                          item.statusLabel,
+                          style: TextStyle(color: item.statusColor, fontSize: 12, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  const Divider(color: Color(0xFFF1F5F9)),
+                  const SizedBox(height: 12),
+
+                  // Pharmacien (Identique DetailConge.jsx)
+                  if ((item.pharmacienNom != null && item.pharmacienNom!.isNotEmpty) || isRegional) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(LucideIcons.user, size: 18, color: Color(0xFF15803D)),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'PHARMACIEN',
+                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF15803D)),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  item.pharmacienNom?.isNotEmpty == true ? item.pharmacienNom! : 'Pharmacien non disponible',
+                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Color(0xFF163820)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // Dates
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF71A246).withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          item.typeConge == 2 ? LucideIcons.userCheck : LucideIcons.doorClosed,
-                          color: const Color(0xFF71A246),
-                          size: 20,
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('DATE DÉBUT', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
+                              const SizedBox(height: 4),
+                              Text(
+                                item.dateDebut,
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF163820)),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.typeLabel,
-                            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Color(0xFF163820)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
-                          const SizedBox(height: 2),
-                          const Text('Détails de la demande', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
-                        ],
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('DATE FIN', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
+                              const SizedBox(height: 4),
+                              Text(
+                                item.dateFin,
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF163820)),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: item.statusColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: item.statusColor.withValues(alpha: 0.3)),
-                    ),
-                    child: Text(
-                      item.statusLabel,
-                      style: TextStyle(color: item.statusColor, fontSize: 12, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              const Divider(color: Color(0xFFF1F5F9)),
-              const SizedBox(height: 12),
 
-              // Dates
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
+                  // Remplacement CNOPT
+                  if (item.typeConge == 2 && item.numCnopt != null && item.numCnopt!.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
+                        color: const Color(0xFFF0FDF4),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                        border: Border.all(color: const Color(0xFF86EFAC)),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Row(
                         children: [
-                          const Text('DATE DÉBUT', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
-                          const SizedBox(height: 4),
-                          Text(
-                            item.dateDebut,
-                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF163820)),
+                          const Icon(LucideIcons.badgeCheck, size: 20, color: Color(0xFF15803D)),
+                          const SizedBox(width: 10),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('NUMÉRO CNOPT REMPLAÇANT', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF15803D))),
+                              const SizedBox(height: 2),
+                              Text(
+                                item.numCnopt!,
+                                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: Color(0xFF163820)),
+                              ),
+                            ],
                           ),
                         ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('DATE FIN', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
-                          const SizedBox(height: 4),
-                          Text(
-                            item.dateFin,
-                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF163820)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-
-              // Remplacement CNOPT
-              if (item.typeConge == 2 && item.numCnopt != null && item.numCnopt!.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF0FDF4),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF86EFAC)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(LucideIcons.badgeCheck, size: 20, color: Color(0xFF15803D)),
-                      const SizedBox(width: 10),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('NUMÉRO CNOPT REMPLAÇANT', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF15803D))),
-                          const SizedBox(height: 2),
-                          Text(
-                            item.numCnopt!,
-                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: Color(0xFF163820)),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-
-              // Description
-              if (item.description != null && item.description!.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                const Text('DESCRIPTION / MOTIF', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
-                const SizedBox(height: 6),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: Text(
-                    item.description!,
-                    style: const TextStyle(fontSize: 13, color: Color(0xFF334155), height: 1.4),
-                  ),
-                ),
-              ],
-
-              // Document joint / Image
-              if (item.image != null && item.image!.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                const Text('DOCUMENT JOINT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: CachedNetworkImage(
-                    imageUrl: '${AppConstants.backBaseUrl}uploads/${item.image}',
-                    height: 180,
-                    width: double.infinity,
-                    fit: BoxFit.cover,
-                    placeholder: (_, __) => Container(
-                      height: 180,
-                      color: Colors.grey.shade100,
-                      child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                    ),
-                    errorWidget: (_, __, ___) => Container(
-                      height: 180,
-                      color: Colors.grey.shade100,
-                      child: const Center(child: Icon(LucideIcons.imageOff, color: Colors.grey)),
-                    ),
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 20),
-
-              // Bottom Actions
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      style: OutlinedButton.styleFrom(
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      child: const Text('Fermer', style: TextStyle(fontWeight: FontWeight.w700)),
-                    ),
-                  ),
-                  if (item.status == 0) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          _showAddEditCongeModal(existingItem: item);
-                        },
-                        icon: const Icon(LucideIcons.pencil, size: 15),
-                        label: const Text('Modifier'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFF59E0B),
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
                       ),
                     ),
                   ],
+
+                  // Description
+                  if (item.description != null && item.description!.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    const Text('DESCRIPTION / MOTIF', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B))),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Text(
+                        item.description!,
+                        style: const TextStyle(fontSize: 13, color: Color(0xFF334155), height: 1.4),
+                      ),
+                    ),
+                  ],
+
+                  // Document joint / Image
+                  if (item.image != null && item.image!.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'DOCUMENT JOINT',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF64748B),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => _showFullScreenImage(
+                            '${AppConstants.backBaseUrl}uploads/${item.image}',
+                          ),
+                          borderRadius: BorderRadius.circular(20),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryGreen.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: AppColors.primaryGreen.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(LucideIcons.maximize2, size: 13, color: AppColors.forestGreen),
+                                SizedBox(width: 5),
+                                Text(
+                                  'Plein écran',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.forestGreen,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    GestureDetector(
+                      onTap: () => _showFullScreenImage(
+                        '${AppConstants.backBaseUrl}uploads/${item.image}',
+                      ),
+                      child: Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: const Color(0xFFE2E8F0)),
+                              ),
+                              child: CachedNetworkImage(
+                                imageUrl: '${AppConstants.backBaseUrl}uploads/${item.image}',
+                                height: 220,
+                                width: double.infinity,
+                                fit: BoxFit.contain,
+                                placeholder: (_, __) => Container(
+                                  height: 180,
+                                  color: Colors.grey.shade100,
+                                  child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                ),
+                                errorWidget: (_, __, ___) => Container(
+                                  height: 180,
+                                  color: Colors.grey.shade100,
+                                  child: const Center(child: Icon(LucideIcons.imageOff, color: Colors.grey)),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            right: 10,
+                            bottom: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.65),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(LucideIcons.zoomIn, size: 14, color: Colors.white),
+                                  SizedBox(width: 5),
+                                  Text(
+                                    'Agrandir',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 20),
+
+                  // Bottom Actions
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          style: OutlinedButton.styleFrom(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          child: const Text('Fermer', style: TextStyle(fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                      if (!isRegional && item.status == 0) ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _showAddEditCongeModal(existingItem: item);
+                            },
+                            icon: const Icon(LucideIcons.pencil, size: 15),
+                            label: const Text('Modifier'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFF59E0B),
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (isRegional && item.status == 0) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _confirmChangeStatus(item, 1);
+                            },
+                            icon: const Icon(LucideIcons.check, size: 15),
+                            label: const Text('Valider'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF16A34A),
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _confirmChangeStatus(item, 2);
+                            },
+                            icon: const Icon(LucideIcons.x, size: 15),
+                            label: const Text('Refuser'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFDC2626),
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -898,8 +1262,23 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
     final auth = context.watch<AuthProvider>();
+    final isRegional = auth.currentUser?.idRole == 4 || auth.currentUser?.idRole == 1;
     final congeProvider = context.watch<CongeProvider>();
-    final conges = congeProvider.conges;
+    final allConges = congeProvider.conges;
+    final conges = allConges.where((item) {
+      if (_selectedStatusFilter != -1 && item.status != _selectedStatusFilter) {
+        return false;
+      }
+      if (_searchQuery.trim().isNotEmpty) {
+        final q = _searchQuery.trim().toLowerCase();
+        final matchPharm = (item.pharmacienNom ?? '').toLowerCase().contains(q);
+        final matchDesc = (item.description ?? '').toLowerCase().contains(q);
+        final matchCnopt = (item.numCnopt ?? '').toLowerCase().contains(q);
+        final matchDates = item.dateDebut.contains(q) || item.dateFin.contains(q);
+        return matchPharm || matchDesc || matchCnopt || matchDates;
+      }
+      return true;
+    }).toList();
 
     return Scaffold(
       backgroundColor: const Color(0xFFF0F4F8),
@@ -1117,62 +1496,121 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
                       decoration: const BoxDecoration(
                         border: Border(bottom: BorderSide(color: Color(0xFFF1F5F9))),
                       ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Row(
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Icon(LucideIcons.calendarDays, size: 18, color: Color(0xFF71A246)),
-                              SizedBox(width: 8),
-                              Text(
-                                'LISTE DES CONGÉS',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF163820),
-                                  letterSpacing: 0.4,
+                              const Expanded(
+                                child: Row(
+                                  children: [
+                                    Icon(LucideIcons.calendarDays, size: 18, color: Color(0xFF71A246)),
+                                    SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        'LISTE DES DEMANDES CONGÉS',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF163820),
+                                          letterSpacing: 0.4,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
-                          InkWell(
-                            onTap: _showAddCongeModal,
-                            borderRadius: BorderRadius.circular(22),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9.5),
-                              decoration: BoxDecoration(
-                                gradient: const LinearGradient(
-                                  colors: [Color(0xFF22C55E), Color(0xFF16A34A)],
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                ),
-                                borderRadius: BorderRadius.circular(22),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: const Color(0xFF22C55E).withValues(alpha: 0.35),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ],
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(LucideIcons.plus, size: 18, color: Colors.white),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'Ajouter',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 14.5,
-                                      letterSpacing: 0.2,
+                              const SizedBox(width: 8),
+                              if (!isRegional)
+                                InkWell(
+                                  onTap: _showAddCongeModal,
+                                  borderRadius: BorderRadius.circular(22),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9.5),
+                                    decoration: BoxDecoration(
+                                      gradient: const LinearGradient(
+                                        colors: [Color(0xFF22C55E), Color(0xFF16A34A)],
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
+                                      ),
+                                      borderRadius: BorderRadius.circular(22),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: const Color(0xFF22C55E).withValues(alpha: 0.35),
+                                          blurRadius: 10,
+                                          offset: const Offset(0, 3),
+                                        ),
+                                      ],
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(LucideIcons.plus, size: 18, color: Colors.white),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          'Ajouter',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14.5,
+                                            letterSpacing: 0.2,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
+                                ),
+                            ],
+                          ),
+                          if (isRegional) ...[
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _searchController,
+                              onChanged: (val) => setState(() => _searchQuery = val),
+                              decoration: InputDecoration(
+                                hintText: 'Rechercher par pharmacien, CNOPT, date...',
+                                hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                                prefixIcon: const Icon(LucideIcons.search, size: 18, color: Color(0xFF71A246)),
+                                suffixIcon: _searchQuery.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(LucideIcons.x, size: 16),
+                                        onPressed: () {
+                                          _searchController.clear();
+                                          setState(() => _searchQuery = '');
+                                        },
+                                      )
+                                    : null,
+                                filled: true,
+                                fillColor: const Color(0xFFF8FAFC),
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  _buildStatusChip('Tous (${allConges.length})', -1),
+                                  const SizedBox(width: 6),
+                                  _buildStatusChip('En attente (${allConges.where((c) => c.status == 0).length})', 0),
+                                  const SizedBox(width: 6),
+                                  _buildStatusChip('Validés (${allConges.where((c) => c.status == 1).length})', 1),
+                                  const SizedBox(width: 6),
+                                  _buildStatusChip('Refusés (${allConges.where((c) => c.status == 2).length})', 2),
                                 ],
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -1254,6 +1692,29 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
+                                            // Pharmacist Name (for Regional / when available)
+                                            if ((item.pharmacienNom != null && item.pharmacienNom!.isNotEmpty) || isRegional) ...[
+                                              Row(
+                                                children: [
+                                                  const Icon(LucideIcons.user, size: 14, color: Color(0xFF15803D)),
+                                                  const SizedBox(width: 6),
+                                                  Expanded(
+                                                    child: Text(
+                                                      item.pharmacienNom?.isNotEmpty == true
+                                                          ? item.pharmacienNom!
+                                                          : 'Pharmacien non disponible',
+                                                      style: const TextStyle(
+                                                        fontSize: 13.5,
+                                                        fontWeight: FontWeight.w800,
+                                                        color: Color(0xFF15803D),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 8),
+                                            ],
+
                                             // Title & Status Badge
                                             Row(
                                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1423,14 +1884,77 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
                                                         Icon(LucideIcons.eye, size: 14, color: Color(0xFF2563EB)),
                                                         SizedBox(width: 5),
                                                         Text(
-                                                          'Détails',
+                                                          'Voir détails',
                                                           style: TextStyle(color: Color(0xFF2563EB), fontSize: 12.5, fontWeight: FontWeight.w700),
                                                         ),
                                                       ],
                                                     ),
                                                   ),
                                                 ),
-                                                if (item.status == 0)
+                                                if (isRegional)
+                                                  item.status == 0
+                                                      ? Row(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          children: [
+                                                            InkWell(
+                                                              onTap: () => _confirmChangeStatus(item, 1),
+                                                              borderRadius: BorderRadius.circular(8),
+                                                              child: Container(
+                                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                                                decoration: BoxDecoration(
+                                                                  color: const Color(0xFFDCFCE7),
+                                                                  borderRadius: BorderRadius.circular(8),
+                                                                  border: Border.all(color: const Color(0xFF86EFAC)),
+                                                                ),
+                                                                child: const Row(
+                                                                  mainAxisSize: MainAxisSize.min,
+                                                                  children: [
+                                                                    Icon(LucideIcons.check, size: 13, color: Color(0xFF15803D)),
+                                                                    SizedBox(width: 4),
+                                                                    Text(
+                                                                      'Valider',
+                                                                      style: TextStyle(color: Color(0xFF15803D), fontSize: 12, fontWeight: FontWeight.w800),
+                                                                    ),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            const SizedBox(width: 6),
+                                                            InkWell(
+                                                              onTap: () => _confirmChangeStatus(item, 2),
+                                                              borderRadius: BorderRadius.circular(8),
+                                                              child: Container(
+                                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                                                decoration: BoxDecoration(
+                                                                  color: const Color(0xFFFEE2E2),
+                                                                  borderRadius: BorderRadius.circular(8),
+                                                                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                                                                ),
+                                                                child: const Row(
+                                                                  mainAxisSize: MainAxisSize.min,
+                                                                  children: [
+                                                                    Icon(LucideIcons.x, size: 13, color: Color(0xFFB91C1C)),
+                                                                    SizedBox(width: 4),
+                                                                    Text(
+                                                                      'Refuser',
+                                                                      style: TextStyle(color: Color(0xFFB91C1C), fontSize: 12, fontWeight: FontWeight.w800),
+                                                                    ),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        )
+                                                      : const Text(
+                                                          'Décision prise',
+                                                          style: TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: Color(0xFF64748B),
+                                                            fontStyle: FontStyle.italic,
+                                                          ),
+                                                        )
+                                                else if (item.status == 0)
                                                   Row(
                                                     mainAxisSize: MainAxisSize.min,
                                                     children: [
@@ -1494,6 +2018,32 @@ class _ListCongeScreenState extends State<ListCongeScreen> {
         currentIndex: 0,
         notifCount: auth.unreadNotifications,
         onTap: _onBottomNavTapped,
+      ),
+    );
+  }
+
+  Widget _buildStatusChip(String label, int statusValue) {
+    final isSelected = _selectedStatusFilter == statusValue;
+    return InkWell(
+      onTap: () => setState(() => _selectedStatusFilter = statusValue),
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? const Color(0xFF71A246) : const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected ? const Color(0xFF71A246) : const Color(0xFFE2E8F0),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: isSelected ? Colors.white : const Color(0xFF475569),
+          ),
+        ),
       ),
     );
   }

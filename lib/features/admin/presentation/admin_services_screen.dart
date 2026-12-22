@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -287,7 +288,7 @@ class _AdminServicesScreenState extends State<AdminServicesScreen> {
                     child: TextField(
                       controller: _searchController,
                       onChanged: (val) => setState(() => _searchQuery = val.trim()),
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         hintText: 'Rechercher un service...',
                         hintStyle: TextStyle(fontSize: 13, color: AppColors.textMuted),
                         prefixIcon: Icon(LucideIcons.search, size: 18, color: AppColors.textMuted),

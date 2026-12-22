@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -6,7 +7,10 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/patient_provider.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/treatment_alarm_service.dart';
+import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
+import 'widgets/medicament_education_sheet.dart';
 import '../../../shared/widgets/wave_clipper.dart';
 
 class ObservanceScreen extends StatefulWidget {
@@ -28,11 +32,23 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final user = context.read<AuthProvider>().currentUser;
-      if (user?.isPatient == true) {
-        context.read<PatientProvider>().fetchMedicamentsByPatient(user?.id);
-      }
+      _refreshSelfTreatmentsIfNeeded();
     });
+  }
+
+  Future<void> _refreshSelfTreatmentsIfNeeded() async {
+    if (!mounted) return;
+    final user = context.read<AuthProvider>().currentUser;
+    final isPharmacist = user != null &&
+        (user.isPharmacien == true ||
+            user.isJeunePharmacie == true ||
+            (user.idRole != null && user.idRole != 3));
+    if (!isPharmacist) {
+      await context.read<PatientProvider>().fetchMedicamentsByPatient(
+            user?.id,
+            forceRefresh: true,
+          );
+    }
   }
 
   @override
@@ -93,17 +109,17 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
   }
 
   void _onBottomNavTapped(int index) {
-    final isPatient = context.read<AuthProvider>().currentUser?.isPatient == true;
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
       Navigator.pushNamedAndRemoveUntil(
         context,
-        isPatient ? AppRoutes.homePatient : AppRoutes.homePharmacien,
+        user?.homeRoute ?? AppRoutes.homePatient,
         (r) => false,
       );
     } else if (index == 1) {
       Navigator.pushNamed(context, AppRoutes.actualites);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -147,14 +163,29 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
     final auth = context.watch<AuthProvider>();
     final user = auth.currentUser;
     final topPadding = MediaQuery.of(context).padding.top;
-    final isPharmacist = user?.isPharmacien == true || user?.isJeunePharmacie == true || user?.idRole != 3;
+    final isPharmacist = user != null &&
+        (user.isPharmacien == true ||
+            user.isJeunePharmacie == true ||
+            (user.idRole != null && user.idRole != 3));
 
     return Scaffold(
       backgroundColor: const Color(0xFFF0F4F8),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            // ─── HERO HEADER (Identique ObservancePh.jsx) ───
+      body: RefreshIndicator(
+        color: AppColors.primaryGreen,
+        onRefresh: () async {
+          if (isPharmacist) {
+            if (_searchedPatient != null) {
+              await _handleSearch();
+            }
+          } else {
+            await _refreshSelfTreatmentsIfNeeded();
+          }
+        },
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Column(
+            children: [
+  // Section
             Container(
               width: double.infinity,
               decoration: const BoxDecoration(
@@ -190,7 +221,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
                       children: [
                         // Back Button
                         Align(
-                          alignment: Alignment.centerLeft,
+                          alignment: AlignmentDirectional.centerStart,
                           child: InkWell(
                             onTap: () => Navigator.pop(context),
                             borderRadius: BorderRadius.circular(30),
@@ -316,6 +347,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
             ),
           ],
         ),
+      ),
       ),
       bottomNavigationBar: AppBottomNavBar(
         currentIndex: 0,
@@ -575,7 +607,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
         .replaceAll(',sist.', 'ésist.');
   }
 
-  // ─── PATIENT MEDICAMENTS LIST / TABLE CARD ───
+  // Section
   Widget _buildPatientMedicamentsCard() {
     return Container(
       width: double.infinity,
@@ -594,7 +626,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header + Nouvelle Dispensation button
+  // Section
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -632,13 +664,32 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
                 borderRadius: BorderRadius.circular(30),
                 elevation: 0,
                 child: InkWell(
-                  onTap: () {
+                  onTap: () async {
                     if (_searchedPatient != null) {
-                      Navigator.pushNamed(
+                      final patientId = _searchedPatient!['id'] ??
+                          _searchedPatient!['id_patient'] ??
+                          _searchedPatient!['patientId'];
+                      await Navigator.pushNamed(
                         context,
                         AppRoutes.ajouterDispensation,
-                        arguments: {'patient': _searchedPatient},
+                        arguments: {
+                          'patient': _searchedPatient,
+                          'patientId': patientId,
+                        },
                       );
+                      if (!mounted) return;
+                      setState(() => _isLoadingMedicaments = true);
+                      final patientProvider = context.read<PatientProvider>();
+                      await patientProvider.fetchMedicamentsByPatient(
+                        patientId,
+                        forceRefresh: true,
+                      );
+                      if (mounted) {
+                        setState(() {
+                          _patientMedicaments = patientProvider.medicaments;
+                          _isLoadingMedicaments = false;
+                        });
+                      }
                     }
                   },
                   borderRadius: BorderRadius.circular(30),
@@ -856,7 +907,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
                         ],
                       ),
 
-                      // Ligne 3 : Dates du traitement
+  // Section
                       if ((dateDebut != '-' && dateDebut.isNotEmpty) || (dateFin != '-' && dateFin.isNotEmpty)) ...[
                         const SizedBox(height: 6),
                         Row(
@@ -898,7 +949,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(22),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
@@ -946,69 +997,630 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
               physics: const NeverScrollableScrollPhysics(),
               itemCount: activeList.length,
               separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (ctx, i) {
-                final item = activeList[i];
-                final medicament = item['medicaments'] is Map ? item['medicaments'] as Map<String, dynamic> : {};
-                final rawProduit = medicament['produit']?.toString() ?? item['produit']?.toString() ?? 'Médicament';
-                final produit = _sanitizeText(rawProduit);
-                final posologie = item['posologie']?.toString() ?? '-';
-                final duree = item['duree']?.toString() ?? '-';
-                final reste = PatientProvider.calculerReste(item['date_debut']?.toString(), item['duree']);
+              itemBuilder: (ctx, i) => _buildPatientTreatmentTile(activeList[i], isActif: true),
+            ),
+        ],
+      ),
+    );
+  }
 
-                return Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9FAFB),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFF1F5F9)),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFDCFCE7),
-                          borderRadius: BorderRadius.circular(10),
+  Future<void> _openTreatmentAlarmSheet(Map<String, dynamic> item) async {
+    final patientProvider = context.read<PatientProvider>();
+    final auth = context.read<AuthProvider>();
+    final userId = auth.currentUser?.id;
+
+    final medicament = item['medicaments'] is Map
+        ? Map<String, dynamic>.from(item['medicaments'] as Map)
+        : <String, dynamic>{};
+    final produit = _sanitizeText(
+      medicament['produit']?.toString() ?? item['produit']?.toString() ?? 'Médicament',
+    );
+    final posologie = item['posologie']?.toString() ?? '-';
+
+    final currentConfig = TreatmentAlarmService.getAlarmConfigForTreatment(
+      item,
+      userId: userId,
+    );
+    bool alarmEnabled = currentConfig.enabled;
+    List<String> alarmTimes = List<String>.from(currentConfig.times);
+    bool isSaving = false;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          Future<void> pickTime({int? editIndex}) async {
+            int selectedHour = 8;
+            int selectedMinute = 0;
+            if (editIndex != null && editIndex < alarmTimes.length) {
+              final parts = alarmTimes[editIndex].split(':');
+              if (parts.length == 2) {
+                selectedHour = (int.tryParse(parts[0]) ?? 8).clamp(0, 23);
+                selectedMinute = (int.tryParse(parts[1]) ?? 0).clamp(0, 59);
+              }
+            }
+
+            final hourCtrl = FixedExtentScrollController(initialItem: selectedHour);
+            final minCtrl = FixedExtentScrollController(initialItem: selectedMinute);
+
+            final picked = await showDialog<TimeOfDay>(
+              context: context,
+              builder: (dlgCtx) => StatefulBuilder(
+                builder: (dCtx, setDlgState) => Dialog(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'Choisir l\'heure',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF163820),
+                          ),
                         ),
-                        child: const Icon(LucideIcons.pill, color: Color(0xFF15803D), size: 20),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          height: 170,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 78,
+                                child: ListWheelScrollView.useDelegate(
+                                  controller: hourCtrl,
+                                  itemExtent: 42,
+                                  perspective: 0.003,
+                                  physics: const FixedExtentScrollPhysics(),
+                                  onSelectedItemChanged: (idx) =>
+                                      setDlgState(() => selectedHour = idx),
+                                  childDelegate: ListWheelChildBuilderDelegate(
+                                    childCount: 24,
+                                    builder: (_, idx) {
+                                      final active = idx == selectedHour;
+                                      return Center(
+                                        child: Text(
+                                          idx.toString().padLeft(2, '0'),
+                                          style: TextStyle(
+                                            fontSize: active ? 24 : 17,
+                                            fontWeight: active
+                                                ? FontWeight.w800
+                                                : FontWeight.w500,
+                                            color: active
+                                                ? const Color(0xFF163820)
+                                                : const Color(0xFF94A3B8),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                              const Text(
+                                ':',
+                                style: TextStyle(
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.w900,
+                                  color: Color(0xFF71A246),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 78,
+                                child: ListWheelScrollView.useDelegate(
+                                  controller: minCtrl,
+                                  itemExtent: 42,
+                                  perspective: 0.003,
+                                  physics: const FixedExtentScrollPhysics(),
+                                  onSelectedItemChanged: (idx) =>
+                                      setDlgState(() => selectedMinute = idx),
+                                  childDelegate: ListWheelChildBuilderDelegate(
+                                    childCount: 60,
+                                    builder: (_, idx) {
+                                      final active = idx == selectedMinute;
+                                      return Center(
+                                        child: Text(
+                                          idx.toString().padLeft(2, '0'),
+                                          style: TextStyle(
+                                            fontSize: active ? 24 : 17,
+                                            fontWeight: active
+                                                ? FontWeight.w800
+                                                : FontWeight.w500,
+                                            color: active
+                                                ? const Color(0xFF163820)
+                                                : const Color(0xFF94A3B8),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
                           children: [
-                            Text(
-                              produit,
-                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF163820)),
+                            Expanded(
+                              child: TextButton(
+                                onPressed: () => Navigator.pop(dlgCtx),
+                                child: const Text(
+                                  'Annuler',
+                                  style: TextStyle(
+                                    color: Color(0xFF64748B),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
                             ),
-                            const SizedBox(height: 2),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ElevatedButton(
+                                onPressed: () => Navigator.pop(
+                                  dlgCtx,
+                                  TimeOfDay(
+                                    hour: selectedHour,
+                                    minute: selectedMinute,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF71A246),
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Valider',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+            hourCtrl.dispose();
+            minCtrl.dispose();
+            if (picked == null) return;
+            final formatted =
+                '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+            setSheetState(() {
+              if (editIndex != null && editIndex < alarmTimes.length) {
+                alarmTimes[editIndex] = formatted;
+              } else if (!alarmTimes.contains(formatted)) {
+                alarmTimes.add(formatted);
+              }
+              alarmTimes = TreatmentAlarmService.parseTimes(alarmTimes);
+            });
+          }
+
+          return Container(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              14,
+              20,
+              MediaQuery.of(ctx).padding.bottom + 18,
+            ),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE2E8F0),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFDCFCE7),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        LucideIcons.bellRing,
+                        color: Color(0xFF15803D),
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Alarme Apothicare',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF163820),
+                            ),
+                          ),
+                          Text(
+                            '$produit • Posologie: $posologie',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: alarmEnabled,
+                      activeColor: const Color(0xFF71A246),
+                      onChanged: (v) => setSheetState(() => alarmEnabled = v),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Heures de rappel personnalisées',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF163820),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (int i = 0; i < alarmTimes.length; i++)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: alarmEnabled
+                              ? const Color(0xFFF0FDF4)
+                              : const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: alarmEnabled
+                                ? const Color(0xFF71A246)
+                                : const Color(0xFFCBD5E1),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () => pickTime(editIndex: i),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    LucideIcons.alarmClock,
+                                    size: 14,
+                                    color: alarmEnabled
+                                        ? const Color(0xFF15803D)
+                                        : const Color(0xFF64748B),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    alarmTimes[i],
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w800,
+                                      color: alarmEnabled
+                                          ? const Color(0xFF163820)
+                                          : const Color(0xFF64748B),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (alarmTimes.length > 1) ...[
+                              const SizedBox(width: 6),
+                              InkWell(
+                                onTap: () => setSheetState(() => alarmTimes.removeAt(i)),
+                                child: const Icon(
+                                  LucideIcons.x,
+                                  size: 14,
+                                  color: Color(0xFFEF4444),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    InkWell(
+                      onTap: () => pickTime(),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFF93C5FD)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.plus, size: 14, color: Color(0xFF1D4ED8)),
+                            SizedBox(width: 4),
                             Text(
-                              'Posologie: $posologie ($duree j)',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                              'Ajouter une heure',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF1D4ED8),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFDCFCE7),
-                          borderRadius: BorderRadius.circular(8),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final sampleTime =
+                              alarmTimes.isNotEmpty ? alarmTimes.first : '08:00';
+                          await TreatmentAlarmService.showTestAlarm(
+                            item: item,
+                            timeStr: sampleTime,
+                          );
+                        },
+                        icon: const Icon(LucideIcons.volume2, size: 16),
+                        label: const Text(
+                          'Tester l\'alarme',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                         ),
-                        child: Text(
-                          '$reste j',
-                          style: const TextStyle(
-                            color: Color(0xFF15803D),
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF163820),
+                          side: const BorderSide(color: Color(0xFFCBD5E1)),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
                           ),
                         ),
                       ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: isSaving
+                            ? null
+                            : () async {
+                                setSheetState(() => isSaving = true);
+                                await TreatmentAlarmService.saveAlarmConfigForTreatment(
+                                  item: item,
+                                  enabled: alarmEnabled,
+                                  times: alarmTimes,
+                                  allMedicaments: patientProvider.medicaments,
+                                  userId: userId,
+                                );
+                                if (item['id'] != null) {
+                                  patientProvider.updateMedicamentTimes(
+                                    id: item['id'],
+                                    times: alarmTimes,
+                                  );
+                                }
+                                if (!sheetCtx.mounted) return;
+                                Navigator.pop(sheetCtx);
+                                if (mounted) {
+                                  setState(() {});
+                                  AppToast.showSuccess(
+                                    alarmEnabled
+                                        ? 'Alarme Apothicare enregistrée !'
+                                        : 'Alarme désactivée pour ce traitement',
+                                    context,
+                                  );
+                                }
+                              },
+                        icon: isSaving
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(LucideIcons.check, size: 16),
+                        label: const Text(
+                          'Enregistrer',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF71A246),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPatientTreatmentTile(dynamic rawItem, {required bool isActif}) {
+    final item = rawItem is Map ? Map<String, dynamic>.from(rawItem) : <String, dynamic>{};
+    final medicament = item['medicaments'] is Map ? item['medicaments'] as Map<String, dynamic> : {};
+    final rawProduit = medicament['produit']?.toString() ?? item['produit']?.toString() ?? 'Médicament';
+    final produit = _sanitizeText(rawProduit);
+    final posologie = item['posologie']?.toString() ?? '-';
+    final duree = item['duree']?.toString() ?? '-';
+    final dateDebut = item['date_debut']?.toString();
+    final dateFin = item['date_fin']?.toString();
+    final reste = PatientProvider.calculerReste(dateDebut, item['duree'], dateFin);
+    final alarmConfig = TreatmentAlarmService.getAlarmConfigForTreatment(item);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: () => showMedicamentEducationSheet(context, item),
+            borderRadius: BorderRadius.circular(10),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: isActif ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    LucideIcons.pill,
+                    color: isActif ? const Color(0xFF15803D) : const Color(0xFF64748B),
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        produit,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                          color: Color(0xFF163820),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Posologie: $posologie (${duree}j)',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                      ),
+                      if (dateDebut != null && dateDebut.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Du $dateDebut${dateFin != null && dateFin.isNotEmpty ? ' → $dateFin' : ''}',
+                          style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                        ),
+                      ],
                     ],
                   ),
-                );
-              },
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isActif ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    isActif ? '$reste j' : 'Terminé',
+                    style: TextStyle(
+                      color: isActif ? const Color(0xFF15803D) : const Color(0xFF991B1B),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
             ),
+          ),
+          if (isActif) ...[
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () => _openTreatmentAlarmSheet(item),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: alarmConfig.enabled
+                      ? const Color(0xFFF0FDF4)
+                      : const Color(0xFFF1F5F9),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: alarmConfig.enabled
+                        ? const Color(0xFF86EFAC)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      alarmConfig.enabled ? LucideIcons.bellRing : LucideIcons.bellOff,
+                      size: 14,
+                      color: alarmConfig.enabled
+                          ? const Color(0xFF15803D)
+                          : const Color(0xFF64748B),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        alarmConfig.enabled
+                            ? 'Alarme : ${alarmConfig.times.join(' • ')}'
+                            : 'Alarme désactivée',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: alarmConfig.enabled
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFF64748B),
+                        ),
+                      ),
+                    ),
+                    const Text(
+                      'Personnaliser',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF71A246),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    const Icon(
+                      LucideIcons.chevronRight,
+                      size: 14,
+                      color: Color(0xFF71A246),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

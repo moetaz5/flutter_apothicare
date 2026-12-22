@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
@@ -7,6 +8,7 @@ import '../../../core/providers/patient_provider.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
 import '../../../shared/widgets/wave_clipper.dart';
+import 'widgets/medicament_education_sheet.dart';
 
 class DossierPatientScreen extends StatefulWidget {
   const DossierPatientScreen({super.key});
@@ -22,10 +24,18 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final user = context.read<AuthProvider>().currentUser;
-      final patientId = user?.id;
-      context.read<PatientProvider>().fetchMedicamentsByPatient(patientId);
+      _refreshTreatments();
     });
+  }
+
+  Future<void> _refreshTreatments() async {
+    if (!mounted) return;
+    final user = context.read<AuthProvider>().currentUser;
+    final patientId = user?.id;
+    await context.read<PatientProvider>().fetchMedicamentsByPatient(
+          patientId,
+          forceRefresh: true,
+        );
   }
 
   void _onBottomNavTapped(int index) {
@@ -73,8 +83,11 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
     );
   }
 
-  void _onNouvelleDispensation() {
-    Navigator.pushNamed(context, AppRoutes.ajouterDispensation);
+  Future<void> _onNouvelleDispensation() async {
+    await Navigator.pushNamed(context, AppRoutes.ajouterDispensation);
+    if (mounted) {
+      await _refreshTreatments();
+    }
   }
 
   @override
@@ -86,9 +99,13 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.scaffoldBackground,
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
+      body: RefreshIndicator(
+        color: AppColors.primaryGreen,
+        onRefresh: _refreshTreatments,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Column(
+            children: [
             // ─── HERO HEADER (Identique React ListDossier.jsx) ───
             Container(
               width: double.infinity,
@@ -124,7 +141,7 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
                     padding: EdgeInsets.only(top: topPadding + 14, bottom: 24, left: 20, right: 20),
                     child: Column(
                       children: [
-                        // Top actions: Retour & Nouvelle dispensation
+  // Section
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -217,7 +234,7 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
 
                         // Title & Subtitle
                         const Text(
-                          'Historique médicamenteuse',
+                          'Historiques',
                           style: TextStyle(
                             fontSize: 21,
                             fontWeight: FontWeight.w800,
@@ -227,7 +244,7 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
                         ),
                         const SizedBox(height: 4),
                         const Text(
-                          'Historique complet de vos médicaments',
+                          'Suivre votre historique complet',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
@@ -364,6 +381,7 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
           ],
         ),
       ),
+      ),
       bottomNavigationBar: AppBottomNavBar(
         currentIndex: _currentTabIndex,
         notifCount: auth.unreadNotifications,
@@ -431,7 +449,7 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
     final duree = item['duree']?.toString();
     final dateDebut = item['date_debut']?.toString();
     final dateFin = item['date_fin']?.toString();
-    final reste = PatientProvider.calculerReste(dateDebut, duree);
+    final reste = PatientProvider.calculerReste(dateDebut, duree, dateFin);
     final bool isActif = (reste is int && reste > 0);
     final Color barColor = isActif ? AppColors.primaryGreen : const Color(0xFF9CA3AF);
 
@@ -450,15 +468,19 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Colored left bar
-              Container(
-                width: 5,
-                color: barColor,
-              ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () => showMedicamentEducationSheet(context, item),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Colored left bar
+                  Container(
+                    width: 5,
+                    color: barColor,
+                  ),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
@@ -573,6 +595,8 @@ class _DossierPatientScreenState extends State<DossierPatientScreen> {
                 ),
               ),
             ],
+          ),
+        ),
           ),
         ),
       ),

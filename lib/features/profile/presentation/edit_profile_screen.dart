@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -365,7 +366,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                             children: [
                               // Back Button
                               Align(
-                                alignment: Alignment.centerLeft,
+                                alignment: AlignmentDirectional.centerStart,
                                 child: InkWell(
                                   onTap: () => Navigator.pop(context),
                                   borderRadius: BorderRadius.circular(30),
@@ -828,8 +829,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       bottomNavigationBar: AppBottomNavBar(
         currentIndex: 2,
         onTap: (index) {
+          final user = context.read<AuthProvider>().currentUser;
           if (index == 0) {
-            Navigator.pushNamedAndRemoveUntil(context, AppRoutes.homePharmacien, (r) => false);
+            Navigator.pushNamedAndRemoveUntil(context, user?.homeRoute ?? AppRoutes.homePharmacien, (r) => false);
           } else if (index == 1) {
             Navigator.pushNamed(context, AppRoutes.actualites);
           } else if (index == 2) {

@@ -1,8 +1,12 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/services/app_update_service.dart';
+import '../../../core/services/google_oauth_service.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/garde_provider.dart';
@@ -10,6 +14,7 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/custom_button.dart';
 import '../../../shared/widgets/custom_text_field.dart';
+import '../../../shared/widgets/language_switcher_button.dart';
 import '../../gardes/presentation/widgets/custom_map_marker.dart';
 
 class SignInScreen extends StatefulWidget {
@@ -25,6 +30,15 @@ class _SignInScreenState extends State<SignInScreen> {
   final _resetEmailController = TextEditingController();
 
   bool _isForgotPassword = false;
+  // 'idle' | 'selecting' | 'authenticating' (Identique React SignIn.jsx)
+  String _googlePhase = 'idle';
+  bool get _isGoogleSelecting => _googlePhase == 'selecting';
+  bool get _isGoogleAuthenticating => _googlePhase == 'authenticating';
+
+  String _applePhase = 'idle';
+  bool get _isAppleSelecting => _applePhase == 'selecting';
+  bool get _isAppleAuthenticating => _applePhase == 'authenticating';
+  bool _showQuickConnect = false;
 
   @override
   void initState() {
@@ -63,17 +77,18 @@ class _SignInScreenState extends State<SignInScreen> {
 
     if (success && mounted) {
       final user = authProvider.currentUser;
-      String target = AppRoutes.homePharmacien;
+      String target = user?.homeRoute ?? AppRoutes.homePatient;
       if (user?.isAdmin == true || user?.idRole == 1) {
         target = AppRoutes.homeAdmin;
+      } else if (user?.isRegional == true || user?.idRole == 4) {
+        target = AppRoutes.homeRegional;
       } else if (user?.isPatient == true || user?.idRole == 3) {
         target = AppRoutes.homePatient;
-      } else if (user?.isPharmacien == true ||
-          user?.isJeunePharmacie == true ||
-          user?.idRole == 2 ||
-          user?.idRole == 4 ||
+      } else if (user?.isJeunePharmacie == true ||
           user?.idRole == 7 ||
           user?.idRole == 8) {
+        target = AppRoutes.homeJeune;
+      } else if (user?.isPharmacien == true || user?.idRole == 2) {
         target = AppRoutes.homePharmacien;
       } else {
         await authProvider.logout();
@@ -85,6 +100,139 @@ class _SignInScreenState extends State<SignInScreen> {
       Navigator.pushNamedAndRemoveUntil(context, target, (route) => false);
     } else if (mounted && authProvider.errorMessage != null) {
       AppToast.showError(authProvider.errorMessage!, context);
+    }
+  }
+
+  Future<void> _handleGoogleLogin() async {
+    if (_googlePhase != 'idle') return;
+    FocusScope.of(context).unfocus();
+
+    setState(() => _googlePhase = 'selecting');
+    final googleResult = await GoogleOAuthService.selectAccount(context);
+    if (!mounted) return;
+
+    if (googleResult == null) {
+      setState(() => _googlePhase = 'idle');
+      return;
+    }
+
+    setState(() => _googlePhase = 'authenticating');
+    final authProvider = context.read<AuthProvider>();
+    final success = await authProvider.loginWithGoogle(
+      email: googleResult.email,
+      idToken: googleResult.idToken,
+      accessToken: googleResult.accessToken,
+    );
+
+    if (!mounted) return;
+    setState(() => _googlePhase = 'idle');
+
+    if (success) {
+      final user = authProvider.currentUser;
+      String target = user?.homeRoute ?? AppRoutes.homePatient;
+      if (user?.isAdmin == true || user?.idRole == 1) {
+        target = AppRoutes.homeAdmin;
+      } else if (user?.isRegional == true || user?.idRole == 4) {
+        target = AppRoutes.homeRegional;
+      } else if (user?.isPatient == true || user?.idRole == 3) {
+        target = AppRoutes.homePatient;
+      } else if (user?.isJeunePharmacie == true ||
+          user?.idRole == 7 ||
+          user?.idRole == 8) {
+        target = AppRoutes.homeJeune;
+      } else if (user?.isPharmacien == true || user?.idRole == 2) {
+        target = AppRoutes.homePharmacien;
+      } else {
+        await authProvider.logout();
+        if (mounted) {
+          AppToast.showError(
+            "Vous n'avez pas l'accès pour utiliser cette application.",
+            context,
+          );
+        }
+        return;
+      }
+      Navigator.pushNamedAndRemoveUntil(context, target, (route) => false);
+    } else {
+      AppToast.showError(
+        authProvider.errorMessage ??
+            "Aucun compte ApothiCare n'est associé à ce compte Google.",
+        context,
+      );
+    }
+  }
+
+  Future<void> _handleAppleLogin() async {
+    if (_applePhase != 'idle') return;
+    FocusScope.of(context).unfocus();
+
+    setState(() => _applePhase = 'selecting');
+    final appleResult = await GoogleOAuthService.selectAppleAccount(context);
+    if (!mounted) return;
+
+    if (appleResult == null) {
+      setState(() => _applePhase = 'idle');
+      return;
+    }
+
+    if (appleResult.errorMessage != null &&
+        appleResult.errorMessage!.isNotEmpty) {
+      setState(() => _applePhase = 'idle');
+      AppToast.showError(appleResult.errorMessage!, context);
+      return;
+    }
+
+    if (appleResult.email.trim().isEmpty) {
+      setState(() => _applePhase = 'idle');
+      AppToast.showError(
+        "Apple n'a pas partagé votre adresse e-mail. Dans Réglages iPhone → Compte Apple → Connexion avec Apple → Apothicare, appuyez sur « Arrêter d'utiliser l'identifiant Apple », puis réessayez.",
+        context,
+      );
+      return;
+    }
+
+    setState(() => _applePhase = 'authenticating');
+    final authProvider = context.read<AuthProvider>();
+    final success = await authProvider.loginWithApple(
+      email: appleResult.email,
+      idToken: appleResult.idToken,
+    );
+
+    if (!mounted) return;
+    setState(() => _applePhase = 'idle');
+
+    if (success) {
+      final user = authProvider.currentUser;
+      String target = user?.homeRoute ?? AppRoutes.homePatient;
+      if (user?.isAdmin == true || user?.idRole == 1) {
+        target = AppRoutes.homeAdmin;
+      } else if (user?.isRegional == true || user?.idRole == 4) {
+        target = AppRoutes.homeRegional;
+      } else if (user?.isPatient == true || user?.idRole == 3) {
+        target = AppRoutes.homePatient;
+      } else if (user?.isJeunePharmacie == true ||
+          user?.idRole == 7 ||
+          user?.idRole == 8) {
+        target = AppRoutes.homeJeune;
+      } else if (user?.isPharmacien == true || user?.idRole == 2) {
+        target = AppRoutes.homePharmacien;
+      } else {
+        await authProvider.logout();
+        if (mounted) {
+          AppToast.showError(
+            "Vous n'avez pas l'accès pour utiliser cette application.",
+            context,
+          );
+        }
+        return;
+      }
+      Navigator.pushNamedAndRemoveUntil(context, target, (route) => false);
+    } else {
+      AppToast.showError(
+        authProvider.errorMessage ??
+            "Aucun compte ApothiCare n'est associé à ce compte iCloud.",
+        context,
+      );
     }
   }
 
@@ -189,6 +337,10 @@ class _SignInScreenState extends State<SignInScreen> {
                           ),
                           child: Column(
                             children: [
+                              const Align(
+                                alignment: Alignment.centerRight,
+                                child: LanguageSwitcherButton(compact: true),
+                              ),
                               // Apothicare Logo with sleek rounded badge & shadow
                               Container(
                                 width: topLogoSize,
@@ -356,7 +508,7 @@ class _SignInScreenState extends State<SignInScreen> {
                                   ),
                                   const SizedBox(height: 3),
                                   const Text(
-                                    'Connectez-vous à votre espace santé',
+                                    'Connectez-vous à votre espace personnel',
                                     style: TextStyle(
                                       fontSize: 13,
                                       color: AppColors.textMuted,
@@ -373,6 +525,16 @@ class _SignInScreenState extends State<SignInScreen> {
                                     prefixIcon: LucideIcons.user,
                                     keyboardType: TextInputType.emailAddress,
                                     textInputAction: TextInputAction.next,
+                                    onTap: () {
+                                      if (_showQuickConnect) {
+                                        setState(() => _showQuickConnect = false);
+                                      }
+                                    },
+                                    onChanged: (_) {
+                                      if (_showQuickConnect) {
+                                        setState(() => _showQuickConnect = false);
+                                      }
+                                    },
                                   ),
                                   SizedBox(height: isSmallScreen ? 10 : 14),
 
@@ -384,6 +546,16 @@ class _SignInScreenState extends State<SignInScreen> {
                                     prefixIcon: LucideIcons.lock,
                                     isPassword: true,
                                     textInputAction: TextInputAction.done,
+                                    onTap: () {
+                                      if (_showQuickConnect) {
+                                        setState(() => _showQuickConnect = false);
+                                      }
+                                    },
+                                    onChanged: (_) {
+                                      if (_showQuickConnect) {
+                                        setState(() => _showQuickConnect = false);
+                                      }
+                                    },
                                     onFieldSubmitted: (_) {
                                       if (!auth.isLoading) {
                                         _handleLogin();
@@ -419,10 +591,61 @@ class _SignInScreenState extends State<SignInScreen> {
                                   // Submit Button
                                   CustomButton(
                                     text: 'Se connecter',
-                                    onPressed: _handleLogin,
+                                    onPressed: _isGoogleAuthenticating ? null : _handleLogin,
                                     isLoading: auth.isLoading,
                                   ),
-                                  SizedBox(height: isSmallScreen ? 10 : 14),
+                                  SizedBox(height: isSmallScreen ? 8 : 10),
+
+                                  // Boutons de connexion sociale :
+                                  // - Android : bouton Google uniquement (pas d'iCloud)
+                                  // - iOS : bouton Connexion rapide révélant Google + iCloud
+                                  if (kIsWeb || !Platform.isIOS) ...[
+                                    GoogleAuthButton(
+                                      label: 'Se connecter avec Google',
+                                      loadingLabel: _isGoogleAuthenticating
+                                          ? 'Connexion...'
+                                          : 'Sélection du compte Google...',
+                                      isLoading: _isGoogleSelecting || _isGoogleAuthenticating,
+                                      isDisabled: auth.isLoading,
+                                      onPressed: _handleGoogleLogin,
+                                    ),
+                                  ] else if (!_showQuickConnect &&
+                                      !_isGoogleSelecting &&
+                                      !_isGoogleAuthenticating &&
+                                      !_isAppleSelecting &&
+                                      !_isAppleAuthenticating) ...[
+                                    QuickSocialConnectButton(
+                                      label: 'Connexion rapide',
+                                      isDisabled: auth.isLoading,
+                                      onPressed: () {
+                                        setState(() => _showQuickConnect = true);
+                                      },
+                                    ),
+                                  ] else ...[
+                                    // Google Login Button (Identique React SignIn.jsx)
+                                    GoogleAuthButton(
+                                      label: 'Se connecter avec Google',
+                                      loadingLabel: _isGoogleAuthenticating
+                                          ? 'Connexion...'
+                                          : 'Sélection du compte Google...',
+                                      isLoading: _isGoogleSelecting || _isGoogleAuthenticating,
+                                      isDisabled: auth.isLoading || _isAppleAuthenticating,
+                                      onPressed: _handleGoogleLogin,
+                                    ),
+                                    SizedBox(height: isSmallScreen ? 8 : 10),
+
+                                    // Apple / iCloud Login Button (Identique React SignIn.jsx)
+                                    AppleAuthButton(
+                                      label: 'Se connecter avec iCloud',
+                                      loadingLabel: _isAppleAuthenticating
+                                          ? 'Connexion...'
+                                          : 'Sélection du compte iCloud...',
+                                      isLoading: _isAppleSelecting || _isAppleAuthenticating,
+                                      isDisabled: auth.isLoading || _isGoogleAuthenticating,
+                                      onPressed: _handleAppleLogin,
+                                    ),
+                                  ],
+                                  SizedBox(height: isSmallScreen ? 10 : 12),
 
                                   // Divider
                                   const Row(

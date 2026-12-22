@@ -1,9 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/providers/auth_provider.dart';
+import '../../../../core/providers/messagerie_provider.dart';
 import '../../../../core/routes/app_routes.dart';
+import '../../../../shared/widgets/language_switcher_button.dart';
 
 class AdminDrawer extends StatefulWidget {
   const AdminDrawer({super.key});
@@ -19,9 +22,10 @@ class _AdminDrawerState extends State<AdminDrawer> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final user = auth.currentUser;
+    final isRegional = user?.isRegional == true || user?.idRole == 4;
     final displayName = user?.nom?.trim().isNotEmpty == true
         ? user!.nom!.trim()
-        : (user?.displayName ?? 'Administrateur');
+        : (user?.displayName ?? (isRegional ? 'Conseil Régional' : 'Administrateur'));
     final email = user?.login ?? user?.email ?? 'admin@cnopt.tn';
 
     return Drawer(
@@ -37,11 +41,11 @@ class _AdminDrawerState extends State<AdminDrawer> {
               ),
               child: Column(
                 children: [
-                  // Top action row (Caducee center, notif + logout top-right)
+                  // Top action row (Language left, Caducee center, notif + logout top-right)
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const SizedBox(width: 48), // spacer for balance
+                      const LanguageSwitcherButton(compact: true),
                       // Caducée Icon & Title
                       Column(
                         children: [
@@ -72,13 +76,14 @@ class _AdminDrawerState extends State<AdminDrawer> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          IconButton(
-                            icon: const Icon(LucideIcons.bell, size: 20, color: AppColors.textSecondary),
-                            onPressed: () {
-                              Navigator.pop(context);
-                              Navigator.pushNamed(context, AppRoutes.adminActualites);
-                            },
-                          ),
+                          if (!isRegional)
+                            IconButton(
+                              icon: const Icon(LucideIcons.bell, size: 20, color: AppColors.textSecondary),
+                              onPressed: () {
+                                Navigator.pop(context);
+                                Navigator.pushNamed(context, AppRoutes.adminActualites);
+                              },
+                            ),
                           IconButton(
                             icon: const Icon(LucideIcons.logOut, size: 20, color: AppColors.error),
                             onPressed: () => _showLogoutDialog(context),
@@ -115,7 +120,7 @@ class _AdminDrawerState extends State<AdminDrawer> {
                   InkWell(
                     onTap: () {
                       Navigator.pop(context);
-                      Navigator.pushNamed(context, AppRoutes.profile);
+                      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.adminProfile);
                     },
                     borderRadius: BorderRadius.circular(24),
                     child: Container(
@@ -150,151 +155,201 @@ class _AdminDrawerState extends State<AdminDrawer> {
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                children: [
-                  // ─── Collapsible Paramètres ───
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.borderGray),
-                    ),
-                    child: Column(
-                      children: [
-                        InkWell(
-                          onTap: () => setState(() => _isParametresExpanded = !_isParametresExpanded),
-                          borderRadius: BorderRadius.circular(14),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            child: Row(
-                              children: [
-                                const Icon(LucideIcons.settings, size: 20, color: Color(0xFF244082)),
-                                const SizedBox(width: 12),
-                                const Expanded(
-                                  child: Text(
-                                    'Paramètres',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.textPrimary,
-                                    ),
+                children: isRegional
+                    ? [
+                        // ─── Menu Conseil Régional (Identique React id_role == 4) ───
+                        _buildDrawerItem(
+                          icon: LucideIcons.users,
+                          title: 'Utilisateurs',
+                          route: AppRoutes.adminUsers,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.shieldAlert,
+                          title: 'Pharmacies De Garde',
+                          route: AppRoutes.adminGardes,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.calendar,
+                          title: 'Jours Fériés',
+                          route: AppRoutes.adminGardesJours,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.map,
+                          title: 'Recherche Pharmacies',
+                          route: AppRoutes.adminFindPharmacies,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.moon,
+                          title: 'Recherche Pharmacies De Nuit',
+                          route: AppRoutes.adminFindPharmaciesNuit,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.check,
+                          title: 'Validation Horaire',
+                          route: AppRoutes.validationHoraire,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.folderOpen,
+                          title: 'Demande De Congé',
+                          route: AppRoutes.conges,
+                        ),
+                      ]
+                    : [
+                        // ─── Collapsible Paramètres (Admin id_role == 1) ───
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: AppColors.borderGray),
+                          ),
+                          child: Column(
+                            children: [
+                              InkWell(
+                                onTap: () => setState(() => _isParametresExpanded = !_isParametresExpanded),
+                                borderRadius: BorderRadius.circular(14),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                  child: Row(
+                                    children: [
+                                      const Icon(LucideIcons.settings, size: 20, color: Color(0xFF244082)),
+                                      const SizedBox(width: 12),
+                                      const Expanded(
+                                        child: Text(
+                                          'Paramètres',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(
+                                        _isParametresExpanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                                        size: 18,
+                                        color: AppColors.textMuted,
+                                      ),
+                                    ],
                                   ),
                                 ),
-                                Icon(
-                                  _isParametresExpanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
-                                  size: 18,
-                                  color: AppColors.textMuted,
+                              ),
+                              if (_isParametresExpanded) ...[
+                                const Divider(height: 1, color: AppColors.borderGray),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.calendar,
+                                  title: 'Années',
+                                  route: AppRoutes.adminAnnees,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.users,
+                                  title: 'Utilisateurs',
+                                  route: AppRoutes.adminUsers,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.menu,
+                                  title: 'Services',
+                                  route: AppRoutes.adminServices,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.cog,
+                                  title: 'Procédures',
+                                  route: AppRoutes.procedures,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.calendarDays,
+                                  title: 'TB Gardes',
+                                  route: AppRoutes.adminTbGardes,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.shieldAlert,
+                                  title: 'Pharmacies de Garde',
+                                  route: AppRoutes.adminGardes,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.calendarCheck,
+                                  title: 'Liste Jours Fériés',
+                                  route: AppRoutes.adminListeJours,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.tags,
+                                  title: 'Catégories',
+                                  route: AppRoutes.adminCategories,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.newspaper,
+                                  title: 'Actualités',
+                                  route: AppRoutes.adminActualites,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.palette,
+                                  title: 'Thèmes',
+                                  route: AppRoutes.adminThemes,
+                                ),
+                                _buildDrawerSubItem(
+                                  icon: LucideIcons.megaphone,
+                                  title: 'Annonces',
+                                  route: AppRoutes.adminAnnonces,
                                 ),
                               ],
-                            ),
+                            ],
                           ),
                         ),
-                        if (_isParametresExpanded) ...[
-                          const Divider(height: 1, color: AppColors.borderGray),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.calendar,
-                            title: 'Années',
-                            route: AppRoutes.adminAnnees,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.users,
-                            title: 'Utilisateurs',
-                            route: AppRoutes.adminUsers,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.menu,
-                            title: 'Services',
-                            route: AppRoutes.adminServices,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.cog,
-                            title: 'Procédures',
-                            route: AppRoutes.procedures,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.calendarDays,
-                            title: 'TB Gardes',
-                            route: AppRoutes.adminTbGardes,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.shieldAlert,
-                            title: 'Pharmacies de Garde',
-                            route: AppRoutes.adminGardes,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.calendarCheck,
-                            title: 'Liste Jours Fériés',
-                            route: AppRoutes.adminListeJours,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.tags,
-                            title: 'Catégories',
-                            route: AppRoutes.adminCategories,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.newspaper,
-                            title: 'Actualités',
-                            route: AppRoutes.adminActualites,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.palette,
-                            title: 'Thèmes',
-                            route: AppRoutes.adminThemes,
-                          ),
-                          _buildDrawerSubItem(
-                            icon: LucideIcons.megaphone,
-                            title: 'Annonces',
-                            route: AppRoutes.adminAnnonces,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
 
-                  // ─── Standalone Menu Items (Identique React) ───
-                  _buildDrawerItem(
-                    icon: LucideIcons.shieldAlert,
-                    title: 'Pharmacies De Garde',
-                    route: AppRoutes.adminGardes,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.calendar,
-                    title: 'Jours Fériés',
-                    route: AppRoutes.adminGardesJours,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.messageCircle,
-                    title: 'Messagerie',
-                    route: AppRoutes.messagerie,
-                    badgeCount: auth.unreadNotifications,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.fileText,
-                    title: 'Connaître Mes Traitements',
-                    route: AppRoutes.observance,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.bot,
-                    title: 'IBN JAZZAR',
-                    route: AppRoutes.chatbot,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.search,
-                    title: 'Recherche Pharmacies',
-                    route: AppRoutes.gardesMap,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.moon,
-                    title: 'Recherche Pharmacies De Nuit',
-                    route: AppRoutes.gardesMap,
-                    isHighlighted: true,
-                  ),
-                  _buildDrawerItem(
-                    icon: LucideIcons.calendarRange,
-                    title: 'Semaine De Garde',
-                    route: AppRoutes.adminSemaineGarde,
-                  ),
-                ],
+                        // ─── Standalone Menu Items (Identique React) ───
+                        _buildDrawerItem(
+                          icon: LucideIcons.shieldAlert,
+                          title: 'Pharmacies De Garde',
+                          route: AppRoutes.adminGardes,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.calendar,
+                          title: 'Jours Fériés',
+                          route: AppRoutes.adminGardesJours,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.messageCircle,
+                          title: 'Messagerie',
+                          route: AppRoutes.messagerie,
+                          badgeCount: context.select<MessagerieProvider, int>(
+                            (m) => m.hasLoadedUnreadCounts
+                                ? m.totalUnreadCount
+                                : (m.totalUnreadCount > 0
+                                    ? m.totalUnreadCount
+                                    : auth.unreadMessages),
+                          ),
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.fileText,
+                          title: 'Connaître Mes Traitements',
+                          route: AppRoutes.observance,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.bot,
+                          title: 'IBN JAZZAR',
+                          route: AppRoutes.chatbot,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.search,
+                          title: 'Recherche Pharmacies',
+                          route: AppRoutes.adminFindPharmacies,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.moon,
+                          title: 'Recherche Pharmacies De Nuit',
+                          route: AppRoutes.adminFindPharmaciesNuit,
+                          isHighlighted: true,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.calendarRange,
+                          title: 'Semaine De Garde',
+                          route: AppRoutes.adminSemaineGarde,
+                        ),
+                        _buildDrawerItem(
+                          icon: LucideIcons.scanSearch,
+                          title: 'Scans déclarés',
+                          route: AppRoutes.adminDeclarantScans,
+                        ),
+                      ],
               ),
             ),
           ],

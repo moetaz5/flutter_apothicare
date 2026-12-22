@@ -36,8 +36,8 @@ android {
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        versionCode = 55
-        versionName = "4.2.2"
+        versionCode = 75
+        versionName = "4.3.11"
     }
 
     signingConfigs {
@@ -86,4 +86,5 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("com.google.firebase:firebase-messaging:24.1.0")
 }

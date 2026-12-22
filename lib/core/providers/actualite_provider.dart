@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../models/actualite_model.dart';
@@ -14,6 +15,7 @@ class ActualiteProvider extends ChangeNotifier {
   String _searchQuery = '';
   int? _selectedThemeId;
   bool _isAdminMode = false;
+  DateTime? _serverNow;
 
   List<ActualiteModel> get actualites => _filteredActualites;
   List<ActualiteModel> get allActualites => _allActualites;
@@ -22,6 +24,30 @@ class ActualiteProvider extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
   int? get selectedThemeId => _selectedThemeId;
   String get searchQuery => _searchQuery;
+  DateTime get referenceNow => _serverNow ?? DateTime.now();
+
+  void clearCache() {
+    _allActualites = [];
+    _filteredActualites = [];
+    _themes = [];
+    _isLoading = false;
+    _errorMessage = null;
+    _searchQuery = '';
+    _selectedThemeId = null;
+    _isAdminMode = false;
+    notifyListeners();
+  }
+
+  void _updateServerTimeFromResponse(dynamic response) {
+    try {
+      if (response is Response) {
+        final dateHeader = response.headers.value('date');
+        if (dateHeader != null && dateHeader.isNotEmpty) {
+          _serverNow = HttpDate.parse(dateHeader).toLocal();
+        }
+      }
+    } catch (_) {}
+  }
 
   Future<void> fetchActualites({bool forceRefresh = false, bool isAdmin = false}) async {
     _isAdminMode = isAdmin;
@@ -66,11 +92,14 @@ class ActualiteProvider extends ChangeNotifier {
         }
       }
 
+      _updateServerTimeFromResponse(response);
+
       if (response.data != null && response.data is List) {
         final list = response.data as List;
         _allActualites = list
             .map((item) => ActualiteModel.fromJson(item as Map<String, dynamic>))
             .toList();
+        _sortActualitesNewestFirst(_allActualites);
       }
 
       _applyFilters();
@@ -92,6 +121,7 @@ class ActualiteProvider extends ChangeNotifier {
         useCache: !forceRefresh,
         cacheDuration: const Duration(minutes: 5),
       );
+      _updateServerTimeFromResponse(themeRes);
       if (themeRes.data != null && themeRes.data is List) {
         _themes = (themeRes.data as List)
             .map((item) => ThemeModel.fromJson(item as Map<String, dynamic>))
@@ -105,11 +135,13 @@ class ActualiteProvider extends ChangeNotifier {
     try {
       final endpoint = isAdmin ? 'settings/allActualite' : 'settings/allActiveActualite';
       final response = await _api.post(endpoint, data: {});
+      _updateServerTimeFromResponse(response);
       if (response.data != null && response.data is List) {
         final list = response.data as List;
         _allActualites = list
             .map((item) => ActualiteModel.fromJson(item as Map<String, dynamic>))
             .toList();
+        _sortActualitesNewestFirst(_allActualites);
         _applyFilters();
         notifyListeners();
       }
@@ -226,7 +258,24 @@ class ActualiteProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _sortActualitesNewestFirst(List<ActualiteModel> list) {
+    list.sort((a, b) {
+      final dateA = parseActualiteDate(a.createdAt);
+      final dateB = parseActualiteDate(b.createdAt);
+      if (dateA != null && dateB != null) {
+        final cmp = dateB.compareTo(dateA);
+        if (cmp != 0) return cmp;
+      } else if (dateB != null) {
+        return 1;
+      } else if (dateA != null) {
+        return -1;
+      }
+      return (b.id ?? 0).compareTo(a.id ?? 0);
+    });
+  }
+
   void _applyFilters() {
+    _sortActualitesNewestFirst(_allActualites);
     _filteredActualites = _allActualites.where((item) {
       // Theme filter
       if (_selectedThemeId != null && item.idTheme != _selectedThemeId) {
@@ -242,5 +291,101 @@ class ActualiteProvider extends ChangeNotifier {
       }
       return true;
     }).toList();
+  }
+
+  static DateTime? parseActualiteDate(String? dateStr) {
+    if (dateStr == null || dateStr.trim().isEmpty) return null;
+    final raw = dateStr.trim();
+    final parsed = DateTime.tryParse(raw);
+    if (parsed != null) return parsed.toLocal();
+
+    final m = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})').firstMatch(raw);
+    if (m != null) {
+      final d = int.tryParse(m.group(1)!) ?? 1;
+      final mo = int.tryParse(m.group(2)!) ?? 1;
+      final y = int.tryParse(m.group(3)!) ?? 2000;
+      return DateTime(y, mo, d);
+    }
+    return null;
+  }
+
+  String getThemeName(ActualiteModel act) {
+    if (act.idTheme != null) {
+      for (final t in _themes) {
+        if (t.id == act.idTheme && t.nom.trim().isNotEmpty) {
+          return t.nom.trim();
+        }
+      }
+    }
+    if (act.themeNom != null && act.themeNom!.trim().isNotEmpty) {
+      return act.themeNom!.trim();
+    }
+    return 'Général';
+  }
+
+  String formatTimeAgo(String? dateStr) {
+    if (dateStr == null || dateStr.isEmpty) return 'Récemment';
+    try {
+      final date = parseActualiteDate(dateStr);
+      if (date == null) return dateStr;
+      final diff = referenceNow.difference(date);
+      if (diff.inDays > 365) {
+        final years = (diff.inDays / 365).floor();
+        return 'il y a $years an${years > 1 ? 's' : ''}';
+      } else if (diff.inDays > 30) {
+        final months = (diff.inDays / 30).floor();
+        return 'il y a $months mois';
+      } else if (diff.inDays > 0) {
+        return 'il y a ${diff.inDays} jour${diff.inDays > 1 ? 's' : ''}';
+      } else if (diff.inHours > 0) {
+        return 'il y a ${diff.inHours} h';
+      } else if (diff.inMinutes > 0) {
+        return 'il y a ${diff.inMinutes} min';
+      } else {
+        return "À l'instant";
+      }
+    } catch (_) {
+      return dateStr;
+    }
+  }
+
+  /// Retourne la dernière actualité active de type INDUSTRIE publiée il y a moins de [maxDays] jours
+  ActualiteModel? getLatestRecentOfficineActualite({int maxDays = 7}) {
+    final refNow = referenceNow;
+    final deviceNow = DateTime.now();
+
+    final candidates = <MapEntry<ActualiteModel, DateTime>>[];
+
+    for (final act in _allActualites) {
+      if (act.etat != 1) continue;
+
+      final themeName = getThemeName(act).toLowerCase();
+      final rawThemeNom = (act.themeNom ?? '').toLowerCase();
+      final isIndustrie = themeName.contains('industrie') || rawThemeNom.contains('industrie');
+      if (!isIndustrie) continue;
+
+      final createdDate = parseActualiteDate(act.createdAt);
+      if (createdDate == null) continue;
+
+      final diffRef = refNow.difference(createdDate);
+      final diffDevice = deviceNow.difference(createdDate);
+
+      final isRecentByRef = diffRef.inHours >= -24 && diffRef.inHours < maxDays * 24;
+      final isRecentByDevice = diffDevice.inHours >= -24 && diffDevice.inHours < maxDays * 24;
+
+      if (isRecentByRef || isRecentByDevice) {
+        candidates.add(MapEntry(act, createdDate));
+      }
+    }
+
+    if (candidates.isEmpty) return null;
+
+    candidates.sort((a, b) {
+      final dateCmp = b.value.compareTo(a.value);
+      if (dateCmp != 0) return dateCmp;
+      return (b.key.id ?? 0).compareTo(a.key.id ?? 0);
+    });
+
+    return candidates.first.key;
   }
 }

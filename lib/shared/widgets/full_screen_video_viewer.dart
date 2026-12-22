@@ -1,18 +1,22 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
 import '../../core/constants/app_colors.dart';
+import 'video_translated_text.dart';
 
 class FullScreenVideoViewer extends StatefulWidget {
   final VideoPlayerController controller;
   final String title;
+  final bool autoTranslateTitle;
 
   const FullScreenVideoViewer({
     super.key,
     required this.controller,
     this.title = '',
+    this.autoTranslateTitle = false,
   });
 
   @override
@@ -216,17 +220,29 @@ class _FullScreenVideoViewerState extends State<FullScreenVideoViewer> {
 
                                   // Title
                                   Expanded(
-                                    child: Text(
-                                      hasTitle ? widget.title : 'Lecture vidéo',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: 0.2,
-                                      ),
-                                    ),
+                                    child: (widget.autoTranslateTitle && hasTitle)
+                                        ? VideoTranslatedText(
+                                            widget.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: 0.2,
+                                            ),
+                                          )
+                                        : Text(
+                                            hasTitle ? widget.title : 'Lecture vidéo',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: 0.2,
+                                            ),
+                                          ),
                                   ),
                                   const SizedBox(width: 10),
 

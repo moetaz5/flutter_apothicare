@@ -1,15 +1,18 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/traitement_provider.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/video_cache_service.dart';
+import '../../../core/services/video_translation_service.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
 import '../../../shared/widgets/full_screen_video_viewer.dart';
+import '../../../shared/widgets/video_translated_text.dart';
 
 class DetailsTraitementScreen extends StatefulWidget {
   final dynamic traitement;
@@ -35,15 +38,18 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
   bool _isLoading = true;
 
   VideoPlayerController? _videoController;
+  String? _initializedVideoUrl;
   bool _isVideoInitialized = false;
   bool _isPlaying = false;
   bool _showControls = true;
   bool _isMuted = false;
   bool _isOpeningFullScreen = false;
+  bool _isDisposed = false;
 
   @override
   void initState() {
     super.initState();
+    VideoTranslationService.ensureLoaded();
     _loadData();
   }
 
@@ -109,47 +115,88 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
     }
   }
 
-  void _initVideoIfAvailable() {
-    final videoFileName = _traitementData?['video']?.toString();
+  void _handleVideoStateChanged() {
+    if (_isDisposed || !mounted || _videoController == null) return;
+    final isPlayingNow = _videoController!.value.isPlaying;
+    if (isPlayingNow != _isPlaying) {
+      setState(() {
+        _isPlaying = isPlayingNow;
+      });
+    }
+  }
+
+  Future<void> _initVideoIfAvailable() async {
+    final videoFileName =
+        TraitementProvider.resolveVideoForLocale(_traitementData);
     if (videoFileName == null || videoFileName.trim().isEmpty) return;
 
-    final videoUrl = '${AppConstants.backBaseUrl}uploads/$videoFileName';
+    final videoUrl = VideoCacheService.resolveVideoUrl(videoFileName);
+    if (_initializedVideoUrl == videoUrl && _videoController != null) {
+      return;
+    }
 
-    _videoController?.dispose();
-    _videoController = VideoPlayerController.networkUrl(Uri.parse(videoUrl))
-      ..initialize().then((_) {
-        if (mounted) {
-          setState(() {
-            _isVideoInitialized = true;
-          });
-        }
-      }).catchError((_) {
-        if (mounted) {
-          setState(() {
-            _isVideoInitialized = false;
-          });
-        }
+    final previousUrl = _initializedVideoUrl;
+    final previousController = _videoController;
+    _initializedVideoUrl = videoUrl;
+    _videoController = null;
+    if (previousController != null) {
+      previousController.removeListener(_handleVideoStateChanged);
+      VideoCacheService.releaseController(previousUrl ?? '', previousController);
+    }
+
+    // Contrôle immédiat si déjà préchauffé en mémoire
+    final ready = VideoCacheService.checkoutReadyController(videoUrl);
+    if (ready != null) {
+      _videoController = ready..addListener(_handleVideoStateChanged);
+      _isVideoInitialized = true;
+      _isPlaying = ready.value.isPlaying;
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _isVideoInitialized = false;
+        _isPlaying = false;
       });
+    }
 
-    _videoController?.addListener(() {
-      if (mounted) {
-        final isPlayingNow = _videoController?.value.isPlaying ?? false;
-        if (isPlayingNow != _isPlaying) {
-          setState(() {
-            _isPlaying = isPlayingNow;
-          });
+    try {
+      final ctrl = await VideoCacheService.acquireController(
+        videoUrl,
+        priority: true,
+        isStillValid: () => !_isDisposed && mounted && _initializedVideoUrl == videoUrl,
+      );
+
+      if (_isDisposed || !mounted || _initializedVideoUrl != videoUrl) {
+        if (ctrl != null) {
+          VideoCacheService.releaseController(videoUrl, ctrl);
         }
+        return;
       }
-    });
+      if (ctrl == null) return;
+
+      _videoController = ctrl..addListener(_handleVideoStateChanged);
+      setState(() {
+        _isVideoInitialized = true;
+        _isPlaying = ctrl.value.isPlaying;
+      });
+    } catch (_) {
+      if (!_isDisposed && mounted && _initializedVideoUrl == videoUrl) {
+        setState(() {
+          _isVideoInitialized = false;
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
+    _isDisposed = true;
     routeObserver.unsubscribe(this);
-    try {
-      _videoController?.pause();
-      _videoController?.dispose();
-    } catch (_) {}
+    _videoController?.removeListener(_handleVideoStateChanged);
+    VideoCacheService.releaseController(_initializedVideoUrl ?? '', _videoController);
+    _videoController = null;
     super.dispose();
   }
 
@@ -170,6 +217,7 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
         builder: (ctx) => FullScreenVideoViewer(
           controller: _videoController!,
           title: _traitementData?['nom']?.toString() ?? 'Vidéo éducative',
+          autoTranslateTitle: _traitementData?['nom'] != null,
         ),
       ),
     );
@@ -230,10 +278,14 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
     final item = _traitementData;
 
     final nom = item?['nom']?.toString() ?? 'Traitement';
+    final nomAr = item?['nom_ar']?.toString();
     final doctor = item?['doctor']?.toString();
+    final doctorAr = item?['doctor_ar']?.toString();
     final date = item?['date']?.toString();
     final categoryName = item?['categories'] is Map ? item!['categories']['nom']?.toString() : null;
+    final categoryNameAr = item?['categories'] is Map ? item!['categories']['nom_ar']?.toString() : null;
     final description = item?['description']?.toString() ?? item?['texte']?.toString();
+    final descriptionAr = item?['description_ar']?.toString() ?? item?['texte_ar']?.toString();
 
     return Scaffold(
       backgroundColor: _bgGrey,
@@ -265,7 +317,7 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                 children: [
                   // Retour button
                   Align(
-                    alignment: Alignment.topLeft,
+                    alignment: AlignmentDirectional.topStart,
                     child: InkWell(
                       onTap: () {
                         _pauseVideo();
@@ -335,8 +387,9 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                   const SizedBox(height: 4),
 
                   // Subtitle
-                  Text(
+                  VideoTranslatedText(
                     nom,
+                    explicitArabic: nomAr,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Color(0xFF4B6A3A),
@@ -361,7 +414,7 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Card: Détails du traitement
+  // Section
                         Container(
                           width: double.infinity,
                           decoration: BoxDecoration(
@@ -388,8 +441,9 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                                       color: const Color(0xFFDCFCE7),
                                       borderRadius: BorderRadius.circular(20),
                                     ),
-                                    child: Text(
+                                    child: VideoTranslatedText(
                                       categoryName,
+                                      explicitArabic: categoryNameAr,
                                       style: const TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w800,
@@ -406,8 +460,9 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                                   style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF9CA3AF), letterSpacing: 0.6),
                                 ),
                                 const SizedBox(height: 3),
-                                Text(
+                                VideoTranslatedText(
                                   nom,
+                                  explicitArabic: nomAr,
                                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: Color(0xFF1F2937)),
                                 ),
                                 const SizedBox(height: 14),
@@ -425,8 +480,11 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                                               style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF9CA3AF), letterSpacing: 0.6),
                                             ),
                                             const SizedBox(height: 2),
-                                            Text(
-                                              'Dr. $doctor',
+                                            VideoTranslatedText(
+                                              doctor,
+                                              explicitArabic: doctorAr,
+                                              prefixFrench: 'Dr. ',
+                                              prefixArabic: 'د. ',
                                               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _greenDark),
                                             ),
                                           ],
@@ -465,7 +523,25 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                                 ),
                                 const SizedBox(height: 10),
 
-                                if (item?['video'] != null && item!['video'].toString().trim().isNotEmpty) ...[
+                                if (TraitementProvider.resolveVideoForLocale(item) != null) ...[
+                                  Builder(
+                                    builder: (_) {
+                                      final resolvedFile =
+                                          TraitementProvider.resolveVideoForLocale(item);
+                                      final expectedUrl = resolvedFile != null
+                                          ? VideoCacheService.resolveVideoUrl(resolvedFile)
+                                          : null;
+                                      if (expectedUrl != null &&
+                                          expectedUrl != _initializedVideoUrl) {
+                                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                                          if (mounted && !_isDisposed) {
+                                            _initVideoIfAvailable();
+                                          }
+                                        });
+                                      }
+                                      return const SizedBox.shrink();
+                                    },
+                                  ),
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(16),
                                     child: Container(
@@ -638,8 +714,9 @@ class _DetailsTraitementScreenState extends State<DetailsTraitementScreen> with 
                                     style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF9CA3AF), letterSpacing: 0.6),
                                   ),
                                   const SizedBox(height: 6),
-                                  Text(
+                                  VideoTranslatedText(
                                     description,
+                                    explicitArabic: descriptionAr,
                                     style: const TextStyle(fontSize: 14, color: Color(0xFF374151), height: 1.6),
                                   ),
                                 ],

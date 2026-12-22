@@ -1,3 +1,5 @@
+import '../routes/app_routes.dart';
+
 class UserServiceItem {
   final int id;
   final String nom;
@@ -5,9 +7,20 @@ class UserServiceItem {
   UserServiceItem({required this.id, required this.nom});
 
   factory UserServiceItem.fromJson(Map<String, dynamic> json) {
+    final nested = json['services'] is Map
+        ? json['services'] as Map
+        : (json['service'] is Map ? json['service'] as Map : null);
+    final rawId = json['id'] ?? json['id_service'] ?? nested?['id'];
+    final rawNom = json['nom'] ??
+        json['designation'] ??
+        json['name'] ??
+        json['libelle'] ??
+        nested?['nom'] ??
+        nested?['designation'] ??
+        nested?['name'];
     return UserServiceItem(
-      id: json['id'] is int ? json['id'] : (int.tryParse(json['id']?.toString() ?? '0') ?? 0),
-      nom: json['nom']?.toString() ?? json['designation']?.toString() ?? '',
+      id: rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '0') ?? 0),
+      nom: rawNom?.toString().trim() ?? '',
     );
   }
 
@@ -39,6 +52,11 @@ class UserModel {
   final double? lat;
   final double? lng;
   final String? photo;
+  final String? fonction;
+  final String? cvJeune;
+  final String? dateNaissance;
+  final String? cin;
+  final String? allergie;
   final List<UserServiceItem> services;
 
   UserModel({
@@ -66,21 +84,55 @@ class UserModel {
     this.lat,
     this.lng,
     this.photo,
+    this.fonction,
+    this.cvJeune,
+    this.dateNaissance,
+    this.cin,
+    this.allergie,
     this.services = const [],
   });
 
   bool get isPatient => idRole == 3;
-  bool get isPharmacien => idRole == 2;
   bool get isJeunePharmacie => idRole == 7 || idRole == 8;
+  bool get isRegional => idRole == 4;
+  bool get isPharmacien => idRole == 2 && !isJeunePharmacie;
   bool get isAdmin => idRole == 1;
   String? get email => login;
 
+  String get homeRoute {
+    if (isAdmin || idRole == 1) return AppRoutes.homeAdmin;
+    if (isRegional || idRole == 4) return AppRoutes.homeRegional;
+    if (isPatient || idRole == 3) return AppRoutes.homePatient;
+    if (isJeunePharmacie || idRole == 7 || idRole == 8) return AppRoutes.homeJeune;
+    if (isPharmacien || idRole == 2) return AppRoutes.homePharmacien;
+    return AppRoutes.homePatient;
+  }
+
+  String get profileRoute {
+    if (isAdmin || idRole == 1 || isRegional || idRole == 4) return AppRoutes.adminProfile;
+    if (isJeunePharmacie || idRole == 7 || idRole == 8) return AppRoutes.profile;
+    if (isPharmacien || idRole == 2) return AppRoutes.pharmacienProfile;
+    return AppRoutes.profile;
+  }
+
+  String get roleDisplayName {
+    if (isAdmin || idRole == 1) return 'Administrateur';
+    if (isRegional || idRole == 4) return 'Conseil Régional';
+    if (isPatient || idRole == 3) return 'Patient';
+    if (idRole == 7) return 'Jeune Pharmacien';
+    if (idRole == 8) return 'Pharmacien Assistant';
+    if (isPharmacien || idRole == 2) return 'Pharmacien';
+    return 'Utilisateur';
+  }
+
   factory UserModel.fromJson(Map<String, dynamic> json) {
     List<UserServiceItem> parsedServices = [];
-    if (json['services'] != null && json['services'] is List) {
-      parsedServices = (json['services'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map((s) => UserServiceItem.fromJson(s))
+    final rawServices = json['services'] ?? json['user_services'] ?? json['services_list'];
+    if (rawServices is List) {
+      parsedServices = rawServices
+          .whereType<Map>()
+          .map((s) => UserServiceItem.fromJson(Map<String, dynamic>.from(s)))
+          .where((s) => s.nom.isNotEmpty)
           .toList();
     }
 
@@ -108,7 +160,9 @@ class UserModel {
       nomAr: (json['nom_ar'] ?? json['nomAr'])?.toString(),
       idRole: json['id_role'] is int 
           ? json['id_role'] 
-          : int.tryParse(json['id_role']?.toString() ?? ''),
+          : (json['idRole'] is int 
+              ? json['idRole'] 
+              : int.tryParse(json['id_role']?.toString() ?? json['idRole']?.toString() ?? json['role']?.toString() ?? '')),
       login: (json['login'] ?? json['email'])?.toString() ?? '',
       tel: json['tel']?.toString() ?? '',
       tel2: (json['tel2'] ?? json['tel_personnel'] ?? json['telPersonnel'])?.toString(),
@@ -133,6 +187,11 @@ class UserModel {
       lat: json['lat'] != null ? double.tryParse(json['lat'].toString().replaceAll(',', '.')) : null,
       lng: json['lng'] != null ? double.tryParse(json['lng'].toString().replaceAll(',', '.')) : null,
       photo: (json['photo_profil'] ?? json['photo'] ?? json['image'])?.toString(),
+      fonction: json['fonction']?.toString(),
+      cvJeune: (json['cv_jeune'] ?? json['cv'])?.toString(),
+      dateNaissance: (json['date_naissance'] ?? json['dateNaissance'])?.toString(),
+      cin: json['cin']?.toString(),
+      allergie: json['allergie']?.toString(),
       services: parsedServices,
     );
   }
@@ -143,6 +202,7 @@ class UserModel {
       'nom': nom,
       'nom_ar': nomAr,
       'id_role': idRole,
+      'idRole': idRole,
       'login': login,
       'tel': tel,
       'tel2': tel2,
@@ -164,6 +224,11 @@ class UserModel {
       'lng': lng,
       'photo': photo,
       'photo_profil': photo,
+      'fonction': fonction,
+      'cv_jeune': cvJeune,
+      'date_naissance': dateNaissance,
+      'cin': cin,
+      'allergie': allergie,
       'services': services.map((s) => s.toJson()).toList(),
     };
   }
@@ -193,6 +258,11 @@ class UserModel {
     double? lat,
     double? lng,
     String? photo,
+    String? fonction,
+    String? cvJeune,
+    String? dateNaissance,
+    String? cin,
+    String? allergie,
     List<UserServiceItem>? services,
   }) {
     return UserModel(
@@ -220,6 +290,11 @@ class UserModel {
       lat: lat ?? this.lat,
       lng: lng ?? this.lng,
       photo: photo ?? this.photo,
+      fonction: fonction ?? this.fonction,
+      cvJeune: cvJeune ?? this.cvJeune,
+      dateNaissance: dateNaissance ?? this.dateNaissance,
+      cin: cin ?? this.cin,
+      allergie: allergie ?? this.allergie,
       services: services ?? this.services,
     );
   }

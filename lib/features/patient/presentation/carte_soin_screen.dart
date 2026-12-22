@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -104,18 +105,26 @@ class _CarteSoinScreenState extends State<CarteSoinScreen> {
                   ),
                 ),
               ),
-              // Title with Star
-              const Row(
+              // Title with Star and Close Button
+              Row(
                 children: [
-                  Icon(Icons.star, color: Color(0xFFFBBF24), size: 24),
-                  SizedBox(width: 8),
-                  Text(
-                    'Mes Points',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.forestGreen,
+                  const Icon(Icons.star, color: Color(0xFFFBBF24), size: 24),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Mes Points',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.forestGreen,
+                      ),
                     ),
+                  ),
+                  IconButton(
+                    icon: const Icon(LucideIcons.x, size: 20, color: Color(0xFF9CA3AF)),
+                    onPressed: () => Navigator.pop(ctx),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
                   ),
                 ],
               ),
@@ -192,8 +201,13 @@ class _CarteSoinScreenState extends State<CarteSoinScreen> {
                 ),
               ),
               const SizedBox(height: 22),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(ctx),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  Navigator.pushNamed(context, AppRoutes.educationTherapeutique);
+                },
+                icon: const Icon(LucideIcons.award, size: 20),
+                label: const Text('Passer des quiz', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primaryGreen,
                   foregroundColor: Colors.white,
@@ -201,7 +215,6 @@ class _CarteSoinScreenState extends State<CarteSoinScreen> {
                   elevation: 0,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
-                child: const Text('Fermer', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
               ),
             ],
           ),
@@ -550,34 +563,34 @@ class _CarteSoinScreenState extends State<CarteSoinScreen> {
                                   ),
                                 ],
                               ),
-                              InkWell(
-                                onTap: _showPointsModal,
-                                borderRadius: BorderRadius.circular(30),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [Color(0xFFFEF08A), Color(0xFFFBBF24)],
-                                    ),
+                                  InkWell(
+                                    onTap: _showPointsModal,
                                     borderRadius: BorderRadius.circular(30),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: const Color(0xFFFBBF24).withValues(alpha: 0.3),
-                                        blurRadius: 10,
-                                        offset: const Offset(0, 3),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                      decoration: BoxDecoration(
+                                        gradient: const LinearGradient(
+                                          colors: [Color(0xFFFEF08A), Color(0xFFFBBF24)],
+                                        ),
+                                        borderRadius: BorderRadius.circular(30),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: const Color(0xFFFBBF24).withValues(alpha: 0.3),
+                                            blurRadius: 10,
+                                            offset: const Offset(0, 3),
+                                          ),
+                                        ],
                                       ),
-                                    ],
-                                  ),
-                                  child: const Text(
-                                    'Comment gagner ?',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: Color(0xFF78350F),
+                                      child: const Text(
+                                        'Comment gagner ?',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF78350F),
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
                             ],
                           ),
                         ),

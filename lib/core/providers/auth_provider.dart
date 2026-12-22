@@ -2,11 +2,42 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../constants/app_constants.dart';
 import '../models/user_model.dart';
 import '../network/api_client.dart';
+import '../services/call_service.dart';
 import '../services/notification_service.dart';
 import '../services/websocket_service.dart';
 import '../storage/storage_service.dart';
+import '../utils/app_toast.dart';
+import 'actualite_provider.dart';
+import 'admin_provider.dart';
+import 'conge_provider.dart';
+import 'garde_provider.dart';
+import 'medicament_provider.dart';
+import 'messagerie_provider.dart';
+import 'patient_provider.dart';
+import 'procedure_provider.dart';
+import 'traitement_provider.dart';
+
+class UserImageFileItem {
+  final int imageId;
+  final int fileId;
+  final String filename;
+  final String type;
+  final String? titre;
+  final String? description;
+
+  const UserImageFileItem({
+    required this.imageId,
+    required this.fileId,
+    required this.filename,
+    required this.type,
+    this.titre,
+    this.description,
+  });
+}
 
 class AuthProvider extends ChangeNotifier {
   final ApiClient _api = ApiClient();
@@ -17,6 +48,14 @@ class AuthProvider extends ChangeNotifier {
   int _unreadNotifications = 0;
   int _unreadMessages = 0;
   Timer? _notificationPollingTimer;
+  Map<String, List<UserImageFileItem>> _userImageItems = {
+    'facade': [],
+    'para': [],
+    'injection': [],
+  };
+
+  List<UserImageFileItem> getUserImageItems(String category) =>
+      List.unmodifiable(_userImageItems[category] ?? const []);
 
   UserModel? get currentUser => _currentUser;
   bool get isLoading => _isLoading;
@@ -33,18 +72,95 @@ class AuthProvider extends ChangeNotifier {
 
   void handleSessionExpiredLocally() {
     _stopNotificationPolling();
+    _purgeAllAppMemoryCaches();
     _currentUser = null;
     _unreadNotifications = 0;
     _unreadMessages = 0;
     notifyListeners();
   }
 
+  void _purgeAllAppMemoryCaches({int? newUserId}) {
+    // 1. Clear HTTP response cache in ApiClient
+    try {
+      _api.clearCache();
+    } catch (_) {}
+
+    // 2. Clear pending chat notification routing
+    try {
+      NotificationService.pendingOpenChatUserId = null;
+      NotificationService.activeOpenChatUserId = null;
+    } catch (_) {}
+
+    // 3. Clear Flutter in-memory image cache
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    } catch (_) {}
+
+    // 4. Reset all ChangeNotifierProviders in the widget tree
+    try {
+      final ctx = AppToast.navigatorKey.currentContext;
+      if (ctx != null) {
+        try {
+          final messagerie = ctx.read<MessagerieProvider>();
+          if (newUserId != null) {
+            messagerie.ensureActiveUser(newUserId);
+          } else {
+            messagerie.clearCache();
+          }
+        } catch (_) {}
+        try {
+          ctx.read<PatientProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<TraitementProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<GardeProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<ActualiteProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<CongeProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<MedicamentProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<ProcedureProvider>().clearCache();
+        } catch (_) {}
+        try {
+          ctx.read<AdminProvider>().clearCache();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   void _loadStoredUser() {
     _currentUser = StorageService.getUser();
-    if (_currentUser != null) {
+    if (_currentUser != null &&
+        StorageService.getToken() != null &&
+        StorageService.getToken()!.isNotEmpty) {
       _startNotificationPolling();
     }
     notifyListeners();
+  }
+
+  /// Ensures token + user are reloaded from StorageService if cold boot was slow.
+  Future<void> ensureSessionHydrated() async {
+    if (_currentUser == null || StorageService.getToken() == null) {
+      try {
+        await StorageService.init().timeout(const Duration(seconds: 4));
+      } catch (_) {}
+      final storedUser = StorageService.getUser();
+      final token = StorageService.getToken();
+      if (storedUser != null && token != null && token.isNotEmpty) {
+        _currentUser = storedUser;
+        _startNotificationPolling();
+        notifyListeners();
+      }
+    }
   }
 
   void _startNotificationPolling() {
@@ -56,6 +172,7 @@ class AuthProvider extends ChangeNotifier {
     // Instant real-time WebSocket connection
     WebSocketService().connect();
     WebSocketService().addListener(_onWebSocketMessage);
+    CallService.instance.onLogin();
 
     // Fast polling fallback every 3 seconds for instant notifications
     _notificationPollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -66,6 +183,10 @@ class AuthProvider extends ChangeNotifier {
   }
 
   void _onWebSocketMessage(Map<String, dynamic> data) {
+    final action = data['action']?.toString();
+    if (action == 'call_signal' || action == 'pong' || action == 'auth_ok') {
+      return;
+    }
     if (isAuthenticated) {
       debugPrint('[AuthProvider] Real-time message detected via WebSocket -> Fetching notifications instantly');
       fetchUnreadNotifications();
@@ -140,6 +261,9 @@ class AuthProvider extends ChangeNotifier {
         await StorageService.saveToken(token);
         await StorageService.saveUser(user);
 
+        // Purge any previous account's in-memory caches and bind to the new user
+        _purgeAllAppMemoryCaches(newUserId: user.id);
+
         _currentUser = user;
         _isLoading = false;
         _startNotificationPolling();
@@ -170,6 +294,188 @@ class AuthProvider extends ChangeNotifier {
         _isLoading = false;
         notifyListeners();
       }
+    }
+  }
+
+  // Google Login (Identique React googleLoginFetch: POST user/googleLogin avec { email, idToken, accessToken })
+  Future<bool> loginWithGoogle({
+    required String email,
+    String? idToken,
+    String? accessToken,
+  }) async {
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final response = await _api.post(
+        'user/googleLogin',
+        data: {
+          'email': email.trim(),
+          'idToken': idToken,
+          'accessToken': accessToken,
+        },
+        timeout: const Duration(seconds: 12),
+      );
+
+      Map<String, dynamic>? dataMap;
+      if (response.data is Map<String, dynamic>) {
+        dataMap = response.data as Map<String, dynamic>;
+      } else if (response.data is Map) {
+        dataMap = Map<String, dynamic>.from(response.data as Map);
+      } else if (response.data is String) {
+        try {
+          final decoded = jsonDecode(response.data as String);
+          if (decoded is Map) {
+            dataMap = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+
+      final statusCode = response.statusCode ?? 200;
+      final hasToken = dataMap != null && dataMap['token'] != null;
+
+      if ((statusCode == 200 || statusCode == 201) && hasToken) {
+        final token = dataMap['token'].toString();
+        final rawData = dataMap['data'] is Map
+            ? Map<String, dynamic>.from(dataMap['data'] as Map)
+            : <String, dynamic>{};
+
+        final user = UserModel.fromJson({
+          ...rawData,
+          'nb_point': dataMap['nb_point'],
+        });
+
+        final int roleId = user.idRole ?? 0;
+        final bool isAuthorizedRole = roleId == 1 ||
+            roleId == 2 ||
+            roleId == 3 ||
+            roleId == 4 ||
+            roleId == 7 ||
+            roleId == 8;
+        if (!isAuthorizedRole) {
+          await StorageService.clearAll();
+          _currentUser = null;
+          _errorMessage =
+              "Vous n'avez pas l'accès pour utiliser cette application.";
+          notifyListeners();
+          return false;
+        }
+
+        await StorageService.saveToken(token);
+        await StorageService.saveUser(user);
+
+        _purgeAllAppMemoryCaches(newUserId: user.id);
+
+        _currentUser = user;
+        _startNotificationPolling();
+        notifyListeners();
+
+        Future.microtask(() {
+          fetchCurrentUserProfile();
+          fetchUnreadNotifications();
+        });
+
+        return true;
+      } else {
+        _errorMessage = dataMap?['message']?.toString() ??
+            "Aucun compte ApothiCare n'est associé à ce compte Google.";
+        notifyListeners();
+        return false;
+      }
+    } catch (e) {
+      _errorMessage = 'Erreur lors de la connexion avec Google.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // Apple / iCloud Login (Identique React appleLoginFetch: POST user/appleLogin avec { email, idToken })
+  Future<bool> loginWithApple({
+    required String email,
+    String? idToken,
+  }) async {
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final response = await _api.post(
+        'user/appleLogin',
+        data: {
+          'email': email.trim(),
+          'idToken': idToken,
+        },
+        timeout: const Duration(seconds: 12),
+      );
+
+      Map<String, dynamic>? dataMap;
+      if (response.data is Map<String, dynamic>) {
+        dataMap = response.data as Map<String, dynamic>;
+      } else if (response.data is Map) {
+        dataMap = Map<String, dynamic>.from(response.data as Map);
+      } else if (response.data is String) {
+        try {
+          final decoded = jsonDecode(response.data as String);
+          if (decoded is Map) {
+            dataMap = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+
+      final statusCode = response.statusCode ?? 200;
+      final hasToken = dataMap != null && dataMap['token'] != null;
+
+      if ((statusCode == 200 || statusCode == 201) && hasToken) {
+        final token = dataMap['token'].toString();
+        final rawData = dataMap['data'] is Map
+            ? Map<String, dynamic>.from(dataMap['data'] as Map)
+            : <String, dynamic>{};
+
+        final user = UserModel.fromJson({
+          ...rawData,
+          'nb_point': dataMap['nb_point'],
+        });
+
+        final int roleId = user.idRole ?? 0;
+        final bool isAuthorizedRole = roleId == 1 ||
+            roleId == 2 ||
+            roleId == 3 ||
+            roleId == 4 ||
+            roleId == 7 ||
+            roleId == 8;
+        if (!isAuthorizedRole) {
+          await StorageService.clearAll();
+          _currentUser = null;
+          _errorMessage =
+              "Vous n'avez pas l'accès pour utiliser cette application.";
+          notifyListeners();
+          return false;
+        }
+
+        await StorageService.saveToken(token);
+        await StorageService.saveUser(user);
+
+        _purgeAllAppMemoryCaches(newUserId: user.id);
+
+        _currentUser = user;
+        _startNotificationPolling();
+        notifyListeners();
+
+        Future.microtask(() {
+          fetchCurrentUserProfile();
+          fetchUnreadNotifications();
+        });
+
+        return true;
+      } else {
+        _errorMessage = dataMap?['message']?.toString() ??
+            "Aucun compte ApothiCare n'est associé à ce compte iCloud.";
+        notifyListeners();
+        return false;
+      }
+    } catch (e) {
+      _errorMessage = 'Erreur lors de la connexion avec iCloud.';
+      notifyListeners();
+      return false;
     }
   }
 
@@ -315,7 +621,8 @@ class AuthProvider extends ChangeNotifier {
     try {
       final response = await _api.post('sendMail/sendEmail', data: {
         'email': email,
-        'url': 'https://www.apothicare.tn/',
+        // 'url': 'https://www.apothicare.tn/',
+        'url': AppConstants.frontBaseUrl,
       });
       _isLoading = false;
       notifyListeners();
@@ -342,42 +649,39 @@ class AuthProvider extends ChangeNotifier {
       // 1. Check Actualités count for badge
       try {
         final response = await _api.post(
-          'api/getNotifActualites',
+          'apinotif/getNotifActualites',
           data: {'id_user': _currentUser!.id},
           timeout: const Duration(seconds: 3),
         );
-        if (response.data != null && response.data['nbRestant'] != null) {
+        if (response.statusCode != null &&
+            response.statusCode! >= 200 &&
+            response.statusCode! < 300 &&
+            response.data is Map &&
+            response.data['nbRestant'] != null) {
           final newCount = int.tryParse(response.data['nbRestant'].toString()) ?? 0;
-          _unreadNotifications = newCount;
-          notifyListeners();
+          if (_unreadNotifications != newCount) {
+            _unreadNotifications = newCount;
+            notifyListeners();
+          }
         }
       } catch (_) {}
 
-      // 2. Check Unread Messages count for badge
+      // 2. Check Unread Messages count for badge using the same verified endpoint logic
       try {
-        final msgRes = await _api.post(
-          'api/getUnreadCounts',
-          data: {
-            'id_receiver': _currentUser!.id,
-            'type': 2,
-          },
-          timeout: const Duration(seconds: 3),
-        );
-        if (msgRes.data != null) {
-          int totalUnreadMsg = 0;
-          if (msgRes.data is Map) {
-            (msgRes.data as Map).forEach((k, v) {
-              totalUnreadMsg += int.tryParse(v.toString()) ?? 0;
-            });
-          } else if (msgRes.data is List) {
-            for (final item in msgRes.data as List) {
-              if (item is Map) {
-                totalUnreadMsg += int.tryParse((item['count'] ?? item['unread'] ?? '1').toString()) ?? 1;
-              }
+        final userId = _currentUser?.id;
+        if (userId != null) {
+          final snapshot = await MessagerieProvider.fetchUnreadCountsSnapshot(
+            _api,
+            idReceiver: userId,
+            type: 2,
+            timeout: const Duration(seconds: 4),
+          );
+          if (snapshot != null && _currentUser?.id == userId) {
+            if (_unreadMessages != snapshot.total) {
+              _unreadMessages = snapshot.total;
+              notifyListeners();
             }
           }
-          _unreadMessages = totalUnreadMsg;
-          notifyListeners();
         }
       } catch (_) {}
     } catch (e) {
@@ -392,42 +696,51 @@ class AuthProvider extends ChangeNotifier {
     if (_currentUser?.id == null || _isFetchingProfile) return _currentUser;
     _isFetchingProfile = true;
     try {
-      final response = await _api.post(
-        'user/getUser',
-        data: {'id': _currentUser!.id},
-        options: Options(headers: {'id': _currentUser!.id.toString()}),
-      );
-      if (response.data is Map) {
-        final raw = response.data as Map<String, dynamic>;
-        var updatedUser = UserModel.fromJson({
-          ..._currentUser!.toJson(),
-          ...raw,
-        });
+      var updatedUser = _currentUser!;
 
-        // Also check user/getInfo for photo_profil if not present or to be sure
-        try {
-          final infoRes = await _api.post(
-            'user/getInfo',
-            data: {'id_user': _currentUser!.id},
-            options: Options(headers: {'id': _currentUser!.id.toString()}),
-          );
-          if (infoRes.data is Map) {
-            final resMap = infoRes.data as Map<String, dynamic>;
-            final innerResult = resMap['result'] ?? resMap;
-            if (innerResult is Map) {
-              final pPhoto = innerResult['photo_profil'] ?? innerResult['photo'];
-              if (pPhoto != null && pPhoto.toString().trim().isNotEmpty) {
-                updatedUser = updatedUser.copyWith(photo: pPhoto.toString().trim());
-              }
-            }
+      try {
+        final response = await _api.post(
+          'user/getUser',
+          data: {'id': _currentUser!.id},
+          options: Options(headers: {'id': _currentUser!.id.toString()}),
+        );
+        if (response.data is Map) {
+          final raw = response.data as Map<String, dynamic>;
+          updatedUser = UserModel.fromJson({
+            ...updatedUser.toJson(),
+            ...raw,
+          });
+        }
+      } catch (_) {}
+
+      // Also check user/getInfo for photo_profil, fonction, and cv_jeune
+      try {
+        final infoRes = await _api.post(
+          'user/getInfo',
+          data: {'id_user': _currentUser!.id},
+          options: Options(headers: {'id': _currentUser!.id.toString()}),
+        );
+        if (infoRes.data is Map) {
+          final resMap = infoRes.data as Map<String, dynamic>;
+          final innerResult = resMap['result'] ?? resMap;
+          if (innerResult is Map) {
+            final pPhoto = innerResult['photo_profil'] ?? innerResult['photo'];
+            final pFonction = innerResult['fonction']?.toString();
+            final pCv = (innerResult['cv_jeune'] ?? innerResult['cv'])?.toString();
+
+            updatedUser = updatedUser.copyWith(
+              photo: (pPhoto != null && pPhoto.toString().trim().isNotEmpty) ? pPhoto.toString().trim() : updatedUser.photo,
+              fonction: (pFonction != null && pFonction.isNotEmpty) ? pFonction : updatedUser.fonction,
+              cvJeune: (pCv != null && pCv.isNotEmpty) ? pCv : updatedUser.cvJeune,
+            );
           }
-        } catch (_) {}
+        }
+      } catch (_) {}
 
-        _currentUser = updatedUser;
-        await StorageService.saveUser(updatedUser);
-        notifyListeners();
-        return updatedUser;
-      }
+      _currentUser = updatedUser;
+      await StorageService.saveUser(updatedUser);
+      notifyListeners();
+      return updatedUser;
     } catch (_) {} finally {
       _isFetchingProfile = false;
     }
@@ -443,6 +756,14 @@ class AuthProvider extends ChangeNotifier {
     String? photoProfil,
     String? fonction,
     String? cvJeune,
+    int? idGouvernorat,
+    String? gouvernoratNom,
+    String? dateNaissance,
+    String? cin,
+    String? identifiant,
+    String? adresse,
+    String? allergie,
+    String? delegation,
   }) async {
     _isLoading = true;
     _errorMessage = null;
@@ -455,11 +776,20 @@ class AuthProvider extends ChangeNotifier {
         if (userId != null) 'id_user': userId,
         'nom': nom.trim(),
         'login': login.trim(),
+        'email': login.trim(),
         'tel': (tel != null && !tel.contains('@')) ? tel.trim() : (tel?.trim() ?? ''),
         'password': (password != null && password.trim().isNotEmpty) ? password.trim() : '',
         if (photoProfil != null) 'photo_profil': photoProfil,
         'fonction': fonction ?? '',
         if (cvJeune != null) 'cv_jeune': cvJeune,
+        if (idGouvernorat != null) 'id_gouvernorat': idGouvernorat,
+        if (dateNaissance != null) 'date_naissance': dateNaissance,
+        if (dateNaissance != null) 'dateNaissance': dateNaissance,
+        if (cin != null) 'cin': cin,
+        if (identifiant != null) 'identifiant': identifiant,
+        if (adresse != null) 'adresse': adresse,
+        if (allergie != null) 'allergie': allergie,
+        if (delegation != null) 'delegation': delegation,
       };
 
       Response? response;
@@ -512,25 +842,21 @@ class AuthProvider extends ChangeNotifier {
 
       if (isSuccess) {
         if (_currentUser != null) {
-          final updated = UserModel(
-            id: _currentUser!.id,
+          final updated = _currentUser!.copyWith(
             nom: nom.trim(),
-            idRole: _currentUser!.idRole,
             login: login.trim(),
             tel: tel?.trim() ?? _currentUser!.tel,
-            idGarde: _currentUser!.idGarde,
-            idGouvernorat: _currentUser!.idGouvernorat,
-            identifiant: _currentUser!.identifiant,
-            nbPoint: _currentUser!.nbPoint,
-            numCnopt: _currentUser!.numCnopt,
-            codeClient: _currentUser!.codeClient,
-            typeIndus: _currentUser!.typeIndus,
-            type: _currentUser!.type,
-            heureRamadan: _currentUser!.heureRamadan,
-            adresse: _currentUser!.adresse,
-            lat: _currentUser!.lat,
-            lng: _currentUser!.lng,
             photo: photoProfil ?? _currentUser!.photo,
+            fonction: (fonction != null && fonction.trim().isNotEmpty) ? fonction.trim() : _currentUser!.fonction,
+            cvJeune: (cvJeune != null && cvJeune.trim().isNotEmpty) ? cvJeune.trim() : _currentUser!.cvJeune,
+            idGouvernorat: idGouvernorat ?? _currentUser!.idGouvernorat,
+            gouvernoratNom: gouvernoratNom ?? _currentUser!.gouvernoratNom,
+            dateNaissance: dateNaissance ?? _currentUser!.dateNaissance,
+            cin: cin ?? _currentUser!.cin,
+            identifiant: identifiant ?? _currentUser!.identifiant,
+            adresse: adresse ?? _currentUser!.adresse,
+            allergie: allergie ?? _currentUser!.allergie,
+            delegation: delegation ?? _currentUser!.delegation,
           );
           _currentUser = updated;
           await StorageService.saveUser(updated);
@@ -564,25 +890,70 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  // Delete User Account (DELETE user/deleteUser/:id)
+  // Delete / Deactivate User Account (Identique React: POST user/etatUpdated & DELETE user/deleteUser avec { id, etat: 0 })
   Future<bool> deleteAccount() async {
     final userId = _currentUser?.id;
     if (userId == null) return false;
-    try {
-      final response = await _api.delete('user/deleteUser/$userId');
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        await logout();
-        return true;
-      }
-    } catch (_) {
-      try {
-        final res2 = await _api.post('user/deleteUser', data: {'id': userId, 'etat': 0});
-        if (res2.statusCode == 200 || res2.statusCode == 201) {
-          await logout();
-          return true;
-        }
-      } catch (_) {}
+    _errorMessage = null;
+
+    bool isOkResponse(Response? res) {
+      if (res == null) return false;
+      if (res.statusCode != 200 && res.statusCode != 201) return false;
+      final d = res.data;
+      if (d == false || d == 'false') return false;
+      if (d is Map && (d['success'] == false || d['error'] == true)) return false;
+      return true;
     }
+
+    bool succeeded = false;
+
+    // 1. Endpoint React ProfilePharmacien.jsx & userController.js (/user/etatUpdated)
+    try {
+      final resEtat = await _api.post(
+        'user/etatUpdated',
+        data: {'id': userId, 'etat': 0},
+      );
+      if (isOkResponse(resEtat)) {
+        succeeded = true;
+      }
+    } catch (e) {
+      debugPrint('deleteAccount etatUpdated error: $e');
+    }
+
+    // 2. Endpoint React Profile.jsx & usersReduce.js (DELETE /user/deleteUser avec body { id, etat: 0 })
+    if (!succeeded) {
+      try {
+        final resDel = await _api.delete(
+          'user/deleteUser',
+          data: {'id': userId, 'etat': 0},
+        );
+        if (isOkResponse(resDel)) {
+          succeeded = true;
+        }
+      } catch (e) {
+        debugPrint('deleteAccount deleteUser body error: $e');
+      }
+    }
+
+    // 3. Fallback Admin endpoint (DELETE /user/deleteUser/:id)
+    if (!succeeded) {
+      try {
+        final resAdminDel = await _api.delete('user/deleteUser/$userId');
+        if (isOkResponse(resAdminDel)) {
+          succeeded = true;
+        }
+      } catch (e) {
+        debugPrint('deleteAccount deleteUser/:id error: $e');
+      }
+    }
+
+    if (succeeded) {
+      await logout();
+      return true;
+    }
+
+    _errorMessage = 'Impossible de supprimer votre compte.';
+    notifyListeners();
     return false;
   }
 
@@ -590,6 +961,11 @@ class AuthProvider extends ChangeNotifier {
   Future<Map<String, List<String>>> fetchUserImages(int? userId) async {
     final targetId = userId ?? _currentUser?.id;
     final result = <String, List<String>>{
+      'facade': [],
+      'para': [],
+      'injection': [],
+    };
+    final itemsResult = <String, List<UserImageFileItem>>{
       'facade': [],
       'para': [],
       'injection': [],
@@ -604,28 +980,98 @@ class AuthProvider extends ChangeNotifier {
       if (response.data is List) {
         for (final item in response.data as List) {
           if (item is Map) {
+            final imageId = int.tryParse(item['id']?.toString() ?? '') ?? 0;
             final type = item['type']?.toString() ?? '';
+            final titre = item['titre']?.toString();
+            final description = item['description']?.toString();
+            final typeLower = type.toLowerCase();
+            final String? category =
+                (typeLower.contains('façade') || typeLower.contains('facade'))
+                    ? 'facade'
+                    : typeLower.contains('para')
+                        ? 'para'
+                        : typeLower.contains('injection')
+                            ? 'injection'
+                            : null;
+            if (category == null) continue;
+
             final files = item['files'];
             if (files is List) {
               for (final f in files) {
+                if (f is! Map) continue;
                 final fn = f['filename']?.toString();
                 if (fn != null && fn.isNotEmpty) {
-                  final typeLower = type.toLowerCase();
-                  if (typeLower.contains('façade') || typeLower.contains('facade')) {
-                    result['facade']!.add(fn);
-                  } else if (typeLower.contains('para')) {
-                    result['para']!.add(fn);
-                  } else if (typeLower.contains('injection')) {
-                    result['injection']!.add(fn);
-                  }
+                  final fileId = int.tryParse(f['id']?.toString() ?? '') ?? 0;
+                  result[category]!.add(fn);
+                  itemsResult[category]!.add(
+                    UserImageFileItem(
+                      imageId: imageId,
+                      fileId: fileId,
+                      filename: fn,
+                      type: type,
+                      titre: titre,
+                      description: description,
+                    ),
+                  );
                 }
               }
             }
           }
         }
+        _userImageItems = itemsResult;
       }
     } catch (_) {}
     return result;
+  }
+
+  // Delete a single user image file (or the entire image group if it was the last file)
+  Future<bool> deleteUserImageFile(UserImageFileItem target) async {
+    if (target.imageId <= 0) return false;
+    final userId = _currentUser?.id;
+    _isLoading = true;
+    notifyListeners();
+
+    bool success = false;
+    try {
+      final siblingFileIds = _userImageItems.values
+          .expand((list) => list)
+          .where((item) =>
+              item.imageId == target.imageId &&
+              item.fileId != target.fileId &&
+              item.fileId > 0)
+          .map((item) => item.fileId.toString())
+          .toList();
+
+      if (siblingFileIds.isEmpty) {
+        final response = await _api.delete('image/deleteImage/${target.imageId}');
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          success = true;
+        }
+      } else {
+        final formData = FormData.fromMap({
+          'id': target.imageId,
+          'titre': target.titre ?? target.type,
+          'description': target.description ?? '',
+        });
+        for (final keepId in siblingFileIds) {
+          formData.fields.add(MapEntry('existingImages', keepId));
+        }
+        final response = await _api.post('image/addImage', data: formData);
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          success = true;
+        }
+      }
+
+      if (success && userId != null) {
+        await fetchUserImages(userId);
+      }
+    } catch (e) {
+      debugPrint('deleteUserImageFile error: $e');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+    return success;
   }
 
   // Upload User Image (Facade, Para, Injection)
@@ -636,37 +1082,103 @@ class AuthProvider extends ChangeNotifier {
     String? description,
     int? serviceId,
   }) async {
+    return uploadUserImages(
+      filePaths: [filePath],
+      type: type,
+      titre: titre,
+      description: description,
+      serviceId: serviceId,
+    );
+  }
+
+  Future<FormData> _buildImageFormData({
+    required int userId,
+    required String type,
+    required List<String> filePaths,
+    String? titre,
+    String? description,
+    int? serviceId,
+  }) async {
+    final multipartFiles = <MultipartFile>[];
+    for (final path in filePaths) {
+      final fileName = path.split('/').last.split(r'\').last;
+      multipartFiles.add(
+        await MultipartFile.fromFile(path, filename: fileName),
+      );
+    }
+    return FormData.fromMap({
+      'id': 0,
+      'id_user': userId,
+      'type': type,
+      'titre': titre ?? type,
+      'description': description ?? 'Ajoutée depuis le profil mobile',
+      if (serviceId != null) 'serviceId': serviceId,
+      'images': multipartFiles.length == 1 ? multipartFiles.first : multipartFiles,
+    });
+  }
+
+  // Upload one or multiple User Images (Facade, Para, Injection)
+  Future<bool> uploadUserImages({
+    required List<String> filePaths,
+    required String type,
+    String? titre,
+    String? description,
+    int? serviceId,
+  }) async {
+    if (filePaths.isEmpty) return false;
     final userId = _currentUser?.id;
     if (userId == null) return false;
     _isLoading = true;
     notifyListeners();
 
+    bool batchSuccess = false;
     try {
-      final fileName = filePath.split('/').last.split(r'\').last;
-      final formData = FormData.fromMap({
-        'id': 0,
-        'id_user': userId,
-        'type': type,
-        'titre': titre ?? type,
-        'description': description ?? 'Ajoutée depuis le profil mobile',
-        if (serviceId != null) 'serviceId': serviceId,
-        'images': await MultipartFile.fromFile(filePath, filename: fileName),
-      });
-
+      final formData = await _buildImageFormData(
+        userId: userId,
+        type: type,
+        filePaths: filePaths,
+        titre: titre,
+        description: description,
+        serviceId: serviceId,
+      );
       final response = await _api.post('image/addImage', data: formData);
       if (response.statusCode == 200 || response.statusCode == 201) {
-        await fetchUserImages(userId);
-        _isLoading = false;
-        notifyListeners();
-        return true;
+        batchSuccess = true;
       }
     } catch (e) {
-      debugPrint('uploadUserImage error: $e');
-    } finally {
-      _isLoading = false;
-      notifyListeners();
+      debugPrint('uploadUserImages error: $e');
     }
-    return false;
+
+    // Fallback séquentiel si le serveur n'accepte qu'un seul fichier par requête
+    if (!batchSuccess && filePaths.length > 1) {
+      try {
+        bool anySuccess = false;
+        for (final path in filePaths) {
+          final singleForm = await _buildImageFormData(
+            userId: userId,
+            type: type,
+            filePaths: [path],
+            titre: titre,
+            description: description,
+            serviceId: serviceId,
+          );
+          final response = await _api.post('image/addImage', data: singleForm);
+          if (response.statusCode == 200 || response.statusCode == 201) {
+            anySuccess = true;
+          }
+        }
+        batchSuccess = anySuccess;
+      } catch (e) {
+        debugPrint('uploadUserImages sequential fallback error: $e');
+      }
+    }
+
+    if (batchSuccess) {
+      await fetchUserImages(userId);
+    }
+    _isLoading = false;
+    notifyListeners();
+    return batchSuccess;
   }
 
   // Update Full Pharmacien Profile
@@ -839,6 +1351,7 @@ class AuthProvider extends ChangeNotifier {
 
   // Logout
   Future<void> logout() async {
+    final previousToken = StorageService.getToken();
     _stopNotificationPolling();
 
     // 1. Disconnect WebSocket cleanly
@@ -846,7 +1359,10 @@ class AuthProvider extends ChangeNotifier {
       WebSocketService().disconnect();
     } catch (_) {}
 
-    // 2. Clear state and storage immediately so UI transitions with zero lag
+    // 2. Purge all in-memory caches across all providers, API client, and image cache immediately
+    _purgeAllAppMemoryCaches();
+
+    // 3. Clear AuthProvider state and persistent storage immediately
     _currentUser = null;
     _unreadNotifications = 0;
     _unreadMessages = 0;
@@ -854,15 +1370,25 @@ class AuthProvider extends ChangeNotifier {
 
     final clearStorageFuture = StorageService.clearAll();
 
-    // 3. Detach push notification token and notify backend in background with timeout
+    // 4. Detach push notification token and notify backend in background with captured token
     unawaited(() async {
       try {
-        await NotificationService.onLogout(_api).timeout(const Duration(seconds: 2));
+        await NotificationService.onLogout(
+          _api,
+          authToken: previousToken,
+        ).timeout(const Duration(seconds: 3));
       } catch (e) {
         debugPrint('[Logout Background] NotificationService.onLogout error: $e');
       }
       try {
-        await _api.post('user/logout').timeout(const Duration(seconds: 2));
+        await _api
+            .post(
+              'user/logout',
+              options: (previousToken != null && previousToken.isNotEmpty)
+                  ? Options(headers: {'x-access-token': previousToken})
+                  : null,
+            )
+            .timeout(const Duration(seconds: 2));
       } catch (e) {
         debugPrint('[Logout Background] user/logout error: $e');
       }

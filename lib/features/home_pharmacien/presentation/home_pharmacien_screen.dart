@@ -1,17 +1,29 @@
+import '../../home_jeune/presentation/home_jeune_screen.dart';
+import '../../actualites/presentation/actualite_detail_screen.dart';
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/services/app_update_service.dart';
+import '../../../core/services/call_service.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/constants/app_constants.dart';
+import '../../../core/models/actualite_model.dart';
+import '../../../core/providers/actualite_provider.dart';
 import '../../../core/providers/auth_provider.dart';
+import '../../../core/providers/garde_provider.dart';
 import '../../../core/providers/messagerie_provider.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/calendar_sync_service.dart';
+import '../../../core/storage/storage_service.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
 import '../../../shared/widgets/app_logout_dialog.dart';
+import '../../../shared/widgets/language_switcher_button.dart';
 import '../../../shared/widgets/rotating_glowing_avatar.dart';
 
 class HomePharmacienScreen extends StatefulWidget {
@@ -24,6 +36,8 @@ class HomePharmacienScreen extends StatefulWidget {
 class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
   final ScrollController _scrollController = ScrollController();
   int _currentTabIndex = 0;
+  bool _isOfficineDialogShowing = false;
+  static String? _shownOfficinePopupKey;
 
   @override
   void dispose() {
@@ -34,16 +48,330 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
   @override
   void initState() {
     super.initState();
+    final auth = context.read<AuthProvider>();
+    if (auth.currentUser?.isJeunePharmacie == true ||
+        auth.currentUser?.idRole == 7 ||
+        auth.currentUser?.idRole == 8) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.pushReplacementNamed(context, AppRoutes.homeJeune);
+      });
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final auth = context.read<AuthProvider>();
       auth.fetchUnreadNotifications();
       auth.fetchCurrentUserProfile();
       AppUpdateService.checkForUpdate(context);
+      Future.delayed(const Duration(milliseconds: 600), () {
+        if (mounted) {
+          CallService.instance.ensureCallPermissionsReady(
+            promptFullScreenIfMissing: true,
+            context: context,
+          );
+        }
+      });
+      _checkAndShowOfficineActualitePopup();
       
       final currentUserId = auth.currentUser?.id;
       if (currentUserId != null) {
-        context.read<MessagerieProvider>().startGlobalPolling(currentUserId);
+        final messagerie = context.read<MessagerieProvider>();
+        messagerie.startGlobalPolling(currentUserId);
+        messagerie.preWarmUsers(
+          userId: currentUserId,
+          idGouvernorat: auth.currentUser?.idGouvernorat,
+        );
       }
+
+      // Synchronisation automatique des gardes du pharmacien avec Google Calendar / Agenda du téléphone
+      CalendarSyncService.autoSyncForPharmacien(
+        user: auth.currentUser,
+        gardeProvider: context.read<GardeProvider>(),
+      );
+    });
+  }
+
+  Future<void> _checkAndShowOfficineActualitePopup() async {
+    if (_isOfficineDialogShowing || !mounted) return;
+    try {
+      final actualiteProvider = context.read<ActualiteProvider>();
+      await actualiteProvider.fetchActualites(forceRefresh: true);
+      if (!mounted) return;
+
+      final latestOfficine = actualiteProvider.getLatestRecentOfficineActualite(maxDays: 7);
+      if (latestOfficine == null || latestOfficine.id == null) return;
+
+      final userId = context.read<AuthProvider>().currentUser?.id ?? 0;
+      final actualiteId = latestOfficine.id!;
+      final popupKey = '${userId}_$actualiteId';
+      if (_shownOfficinePopupKey == popupKey ||
+          StorageService.hasSeenOfficineActualitePopup(userId, actualiteId)) {
+        return;
+      }
+      _shownOfficinePopupKey = popupKey;
+      await StorageService.markOfficineActualitePopupSeen(userId, actualiteId);
+      if (!mounted) return;
+
+      final themeName = actualiteProvider.getThemeName(latestOfficine);
+      final timeAgo = actualiteProvider.formatTimeAgo(latestOfficine.createdAt);
+      _showOfficineActualiteDialog(latestOfficine, themeName, timeAgo);
+    } catch (_) {}
+  }
+
+  void _showOfficineActualiteDialog(
+    ActualiteModel act,
+    String themeName,
+    String timeAgo,
+  ) {
+    if (_isOfficineDialogShowing || !mounted) return;
+    _isOfficineDialogShowing = true;
+
+    final imageFile = act.image?.trim() ?? '';
+    final hasImage = imageFile.isNotEmpty && !imageFile.toLowerCase().endsWith('.pdf');
+    final imageUrl = hasImage
+        ? (imageFile.startsWith('http')
+            ? imageFile
+            : '${AppConstants.backBaseUrl}uploads/$imageFile')
+        : '';
+
+    showDialog(
+      context: context,
+      barrierDismissible: true,
+      useRootNavigator: true,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.20),
+                blurRadius: 28,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // ─── HEADER BAR WITH BADGE & CLOSE (X) BUTTON ───
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 12, 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF71A246), Color(0xFF5D8A38)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: const Icon(
+                        LucideIcons.newspaper,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Nouvelle actualité',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.forestGreen,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primaryGreen.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  themeName.toUpperCase(),
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.primaryGreenDark,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              const Icon(LucideIcons.clock, size: 11.5, color: Color(0xFF9CA3AF)),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  timeAgo,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF9CA3AF),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Bouton X pour fermer la popup
+                    InkWell(
+                      onTap: () => Navigator.pop(ctx),
+                      borderRadius: BorderRadius.circular(20),
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          LucideIcons.x,
+                          size: 18,
+                          color: Color(0xFF475569),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // ─── MEDIA PREVIEW (IF AVAILABLE) ───
+              if (hasImage)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: SizedBox(
+                      height: 165,
+                      width: double.infinity,
+                      child: CachedNetworkImage(
+                        imageUrl: imageUrl,
+                        fit: BoxFit.cover,
+                        placeholder: (_, __) => Container(
+                          color: const Color(0xFFE9EDF4),
+                          child: const Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.primaryGreen,
+                              ),
+                            ),
+                          ),
+                        ),
+                        errorWidget: (_, __, ___) => Container(
+                          color: const Color(0xFFE9EDF4),
+                          child: const Center(
+                            child: Icon(
+                              LucideIcons.newspaper,
+                              size: 32,
+                              color: Color(0xFF9CA3AF),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // ─── TITLE & DESCRIPTION ───
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      act.titre ?? '',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF1F2937),
+                        height: 1.35,
+                      ),
+                    ),
+                    if ((act.description ?? '').trim().isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        act.description!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          color: Color(0xFF6B7280),
+                          height: 1.45,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+
+                    // ─── BOUTON NAVIGATION VERS L'ACTUALITÉ ───
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => ActualiteDetailScreen(
+                                actualite: act,
+                                themeName: themeName,
+                              ),
+                            ),
+                          );
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primaryGreen,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              'Voir l\'actualité',
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            Icon(LucideIcons.arrowRight, size: 17, color: Colors.white),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ).animate().fadeIn(duration: 250.ms).scale(begin: const Offset(0.95, 0.95)),
+      ),
+    ).then((_) {
+      _isOfficineDialogShowing = false;
     });
   }
 
@@ -61,9 +389,11 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
     }
     if (index == _currentTabIndex) return;
     if (index == 1) {
-      Navigator.pushNamed(context, AppRoutes.actualites);
+      // Espace pharmacien : 2e onglet = Recherche garde (Actualités via la cloche)
+      Navigator.pushNamed(context, AppRoutes.rechercheGarde);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      final u = context.read<AuthProvider>().currentUser;
+      Navigator.pushNamed(context, u?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -185,7 +515,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
             Text(
               label,
               style: const TextStyle(
-                fontSize: 12.5,
+                fontSize: 14,
                 fontWeight: FontWeight.w600,
                 color: AppColors.textPrimary,
               ),
@@ -258,15 +588,33 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
     final hour = DateTime.now().hour;
     if (hour >= 5 && hour < 12) return 'Bonjour';
     if (hour >= 12 && hour < 18) return 'Bon après-midi';
-    return 'Bonne soirée';
+    return 'Bonsoir';
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final user = auth.currentUser;
+    if (user?.isJeunePharmacie == true || user?.idRole == 7 || user?.idRole == 8) {
+      return const HomeJeuneScreen();
+    }
     final displayName = user?.displayName ?? 'Espace Pharmacien';
 
+    // Limite l'agrandissement de police système (sinon titres tronqués / cartes qui débordent)
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: MediaQuery.of(context).textScaler.clamp(maxScaleFactor: 1.1),
+      ),
+      child: _buildScaffold(context, auth, user, displayName),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context, AuthProvider auth, dynamic user, String displayName) {
+    final unreadMessagesBadge = context.select<MessagerieProvider, int>(
+      (m) => m.hasLoadedUnreadCounts
+          ? m.totalUnreadCount
+          : (m.totalUnreadCount > 0 ? m.totalUnreadCount : auth.unreadMessages),
+    );
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7F2),
       body: Stack(
@@ -311,7 +659,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
             bottom: false,
             child: SingleChildScrollView(
               controller: _scrollController,
-              padding: const EdgeInsets.only(bottom: 110),
+              padding: const EdgeInsets.only(bottom: 12),
               physics: const BouncingScrollPhysics(),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -346,7 +694,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                          fontSize: 12,
+                                          fontSize: 14,
                                           fontWeight: FontWeight.w600,
                                           color: AppColors.primaryGreenDark,
                                         ),
@@ -357,7 +705,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                          fontSize: 17,
+                                          fontSize: 18.5,
                                           fontWeight: FontWeight.w900,
                                           color: AppColors.forestGreen,
                                           letterSpacing: -0.3,
@@ -373,10 +721,12 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
 
                         const SizedBox(width: 8),
 
-                        // Header Actions (Quick Scan & Notifications)
+                        // Header Actions (Language, Quick Scan & Notifications)
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            const LanguageSwitcherButton(compact: true),
+                            const SizedBox(width: 6),
                             _buildHeaderActionButton(
                               icon: LucideIcons.scanLine,
                               label: 'Scan',
@@ -406,7 +756,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                   // ─── 6 MODERN CARDS WITH GLOSSY SQUIRCLES ───
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 18),
-                    child: GridView.count(
+                    child: GridView.count( padding: EdgeInsets.zero,
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
                       crossAxisCount: 2,
@@ -423,7 +773,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                         _buildMenuCard(
                           icon: LucideIcons.messageCircle,
                           label: 'Notifications messagerie',
-                          badgeCount: auth.unreadNotifications,
+                          badgeCount: unreadMessagesBadge,
                           delayMs: 250,
                           onTap: () => Navigator.pushNamed(context, AppRoutes.messagerie),
                         ),
@@ -463,7 +813,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                       onTap: () => Navigator.pushNamed(context, AppRoutes.chatbot),
                     ).animate().fadeIn(delay: 500.ms, duration: 400.ms),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 0),
                 ],
               ),
             ),
@@ -474,6 +824,9 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
         currentIndex: _currentTabIndex,
         notifCount: auth.unreadNotifications,
         onTap: _onBottomNavTapped,
+        secondIcon: LucideIcons.search,
+        secondLabel: 'Gardes',
+        showSecondBadge: false,
       ),
     );
   }
@@ -513,7 +866,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                   Text(
                     label,
                     style: const TextStyle(
-                      fontSize: 13,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w700,
                       color: AppColors.forestGreen,
                     ),
@@ -536,7 +889,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                     badgeCount > 9 ? '9+' : badgeCount.toString(),
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 9,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.bold,
                     ),
                     textAlign: TextAlign.center,
@@ -573,8 +926,8 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
         ),
         child: Stack(
           children: [
-            Positioned(
-              right: -20,
+            PositionedDirectional(
+              end: -20,
               top: -20,
               child: Container(
                 width: 150,
@@ -627,7 +980,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 17,
+                                  fontSize: 18,
                                   fontWeight: FontWeight.w900,
                                   color: Colors.white,
                                   letterSpacing: -0.3,
@@ -654,11 +1007,11 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Trouver la pharmacie ouverte & tour de garde',
+                          'Trouver la pharmacie ouverte',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 14,
                             fontWeight: FontWeight.w500,
                             color: Colors.white.withValues(alpha: 0.82),
                           ),
@@ -705,7 +1058,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(24),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 15),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(26),
@@ -718,11 +1071,17 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
             ),
           ],
         ),
-        child: Stack(
+        child: MediaQuery(
+          // Évite les débordements quand la taille de police système est agrandie
+          data: MediaQuery.of(context).copyWith(
+            textScaler: MediaQuery.of(context).textScaler.clamp(maxScaleFactor: 1.1),
+          ),
+          child: Stack(
           children: [
             Align(
               alignment: Alignment.center,
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   // Modern Green Glossy Squircle with specular reflection & layered bloom
@@ -731,8 +1090,8 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                     children: [
                       // Soft background halo
                       Container(
-                        width: 74,
-                        height: 74,
+                        width: 64,
+                        height: 64,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: const Color(0xFF71A246).withValues(alpha: 0.14),
@@ -740,8 +1099,8 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                       ),
                       // Main Squircle with gloss border & 3D gradient
                       Container(
-                        width: 68,
-                        height: 68,
+                        width: 58,
+                        height: 58,
                         decoration: BoxDecoration(
                           gradient: const LinearGradient(
                             colors: [Color(0xFF7CB84E), Color(0xFF5A8736)],
@@ -803,7 +1162,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                                   : Icon(
                                       icon,
                                       color: Colors.white,
-                                      size: 36,
+                                      size: 30,
                                       shadows: [
                                         Shadow(
                                           color: Colors.black.withValues(alpha: 0.22),
@@ -818,18 +1177,20 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 11),
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13.8,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF1E293B),
-                      height: 1.22,
-                      letterSpacing: -0.2,
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF1E293B),
+                        height: 1.2,
+                        letterSpacing: -0.2,
+                      ),
                     ),
                   ),
                   if (sublabel != null) ...[
@@ -840,7 +1201,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w500,
                         color: Color(0xFF64748B),
                       ),
@@ -875,13 +1236,14 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
                 ),
               ),
           ],
+        ),
         ),
       ),
     ).animate().fadeIn(delay: Duration(milliseconds: delayMs), duration: 350.ms).slideY(begin: 0.08);
@@ -932,7 +1294,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                   Text(
                     'Ibn Jezzar — Assistant IA',
                     style: TextStyle(
-                      fontSize: 15,
+                      fontSize: 16.5,
                       fontWeight: FontWeight.w900,
                       color: AppColors.forestGreen,
                       letterSpacing: -0.2,
@@ -942,7 +1304,7 @@ class _HomePharmacienScreenState extends State<HomePharmacienScreen> {
                   Text(
                     'Posez vos questions sur la législation & pratiques',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: AppColors.textSecondary,
                     ),

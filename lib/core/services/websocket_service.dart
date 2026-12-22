@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../storage/storage_service.dart';
 
 class WebSocketService {
   static final WebSocketService _instance = WebSocketService._internal();
@@ -18,8 +19,13 @@ class WebSocketService {
 
   /// Candidate WebSocket URLs to attempt connection
   static const List<String> _wsUrls = [
+    // Configuration serveur hébergé (Active)
     'wss://www.apothicare.tn/',
-    'ws://www.apothicare.tn:4001/',
+
+    // Configuration serveur local (commentée)
+    // 'ws://192.168.100.44:4008/',
+    // 'ws://10.0.2.2:4008/',
+    // 'ws://127.0.0.1:4008/',
   ];
 
   int _currentUrlIndex = 0;
@@ -37,7 +43,10 @@ class WebSocketService {
       _isConnected = true;
       _isConnecting = false;
       _consecutiveFailures = 0;
-      debugPrint('[WebSocketService] Connected successfully to $url');
+      if (kDebugMode) {
+        debugPrint('[WebSocketService] Connected successfully to $url');
+      }
+      authenticateWithCurrentToken();
 
       _socket!.listen(
         (event) {
@@ -100,6 +109,25 @@ class WebSocketService {
   /// Remove listener
   void removeListener(Function(Map<String, dynamic> data) listener) {
     _messageListeners.remove(listener);
+  }
+
+  /// Send a JSON payload over WebSocket if connected
+  bool send(Map<String, dynamic> data) {
+    if (!_isConnected || _socket == null) return false;
+    try {
+      _socket!.add(jsonEncode(data));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Authenticate current WebSocket session with stored JWT so targeted calls route cleanly
+  void authenticateWithCurrentToken() {
+    final token = StorageService.getToken();
+    if (token != null && token.isNotEmpty) {
+      send({'action': 'auth', 'token': token});
+    }
   }
 
   /// Disconnect WebSocket cleanly

@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -109,15 +110,23 @@ class _CalendarGardesScreenState extends State<CalendarGardesScreen> {
   }
 
   void _onPrevMonth() {
+    final prevYear = _currentDate.year;
     setState(() {
       _currentDate = DateTime(_currentDate.year, _currentDate.month - 1, 1);
     });
+    if (_currentDate.year != prevYear) {
+      _loadGardes();
+    }
   }
 
   void _onNextMonth() {
+    final prevYear = _currentDate.year;
     setState(() {
       _currentDate = DateTime(_currentDate.year, _currentDate.month + 1, 1);
     });
+    if (_currentDate.year != prevYear) {
+      _loadGardes();
+    }
   }
 
   int _getDaysInMonth(int year, int month) {
@@ -178,12 +187,13 @@ class _CalendarGardesScreenState extends State<CalendarGardesScreen> {
   }
 
   void _onBottomNavTapped(int index) {
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushNamedAndRemoveUntil(context, AppRoutes.homePharmacien, (r) => false);
+      Navigator.pushNamedAndRemoveUntil(context, user?.homeRoute ?? AppRoutes.homePharmacien, (r) => false);
     } else if (index == 1) {
       Navigator.pushNamed(context, AppRoutes.actualites);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }

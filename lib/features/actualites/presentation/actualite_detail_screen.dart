@@ -1,5 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +11,7 @@ import '../../../core/models/actualite_model.dart';
 import '../../../core/providers/actualite_provider.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/video_cache_service.dart';
 import '../../../shared/widgets/full_screen_image_viewer.dart';
 import '../../../shared/widgets/full_screen_video_viewer.dart';
 import '../../../shared/widgets/wave_clipper.dart';
@@ -35,15 +37,28 @@ class _ActualiteDetailScreenState extends State<ActualiteDetailScreen> with Rout
   static const Color _bgGrey = Color(0xFFF0F4F8);
 
   VideoPlayerController? _videoController;
+  String? _videoUrl;
   bool _isVideoInitialized = false;
   bool _isPlaying = false;
   bool _isMuted = false;
   bool _hasVideoError = false;
+  bool _isDisposed = false;
 
   @override
   void initState() {
     super.initState();
-    _initVideoPlayer();
+    final videoFileName = widget.actualite.video;
+    if (videoFileName != null && videoFileName.trim().isNotEmpty) {
+      _videoUrl = VideoCacheService.resolveVideoUrl(videoFileName);
+      final ready = VideoCacheService.checkoutReadyController(_videoUrl!);
+      if (ready != null) {
+        _videoController = ready..addListener(_handleVideoStateChanged);
+        _isVideoInitialized = true;
+        _isPlaying = ready.value.isPlaying;
+      } else {
+        _initVideoPlayer();
+      }
+    }
     _trackView();
   }
 
@@ -89,48 +104,55 @@ class _ActualiteDetailScreenState extends State<ActualiteDetailScreen> with Rout
     });
   }
 
-  void _initVideoPlayer() {
-    final videoFileName = widget.actualite.video;
-    if (videoFileName == null || videoFileName.trim().isEmpty) return;
-
-    final videoUrl = videoFileName.startsWith('http')
-        ? videoFileName
-        : '${AppConstants.backBaseUrl}uploads/$videoFileName';
-
-    _videoController = VideoPlayerController.networkUrl(Uri.parse(videoUrl))
-      ..initialize().then((_) {
-        if (mounted) {
-          setState(() {
-            _isVideoInitialized = true;
-          });
-        }
-      }).catchError((_) {
-        if (mounted) {
-          setState(() {
-            _hasVideoError = true;
-          });
-        }
+  void _handleVideoStateChanged() {
+    if (_isDisposed || !mounted || _videoController == null) return;
+    final isPlaying = _videoController!.value.isPlaying;
+    if (isPlaying != _isPlaying) {
+      setState(() {
+        _isPlaying = isPlaying;
       });
+    }
+  }
 
-    _videoController?.addListener(() {
-      if (mounted && _videoController != null) {
-        final isPlaying = _videoController!.value.isPlaying;
-        if (isPlaying != _isPlaying) {
-          setState(() {
-            _isPlaying = isPlaying;
-          });
+  Future<void> _initVideoPlayer() async {
+    final videoUrl = _videoUrl;
+    if (videoUrl == null || videoUrl.isEmpty) return;
+
+    try {
+      final ctrl = await VideoCacheService.acquireController(
+        videoUrl,
+        priority: true,
+        isStillValid: () => !_isDisposed && mounted,
+      );
+      if (_isDisposed || !mounted) {
+        if (ctrl != null) {
+          VideoCacheService.releaseController(videoUrl, ctrl);
         }
+        return;
       }
-    });
+      if (ctrl == null) return;
+
+      _videoController = ctrl..addListener(_handleVideoStateChanged);
+      setState(() {
+        _isVideoInitialized = true;
+        _isPlaying = ctrl.value.isPlaying;
+      });
+    } catch (_) {
+      if (!_isDisposed && mounted) {
+        setState(() {
+          _hasVideoError = true;
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
+    _isDisposed = true;
     routeObserver.unsubscribe(this);
-    try {
-      _videoController?.pause();
-      _videoController?.dispose();
-    } catch (_) {}
+    _videoController?.removeListener(_handleVideoStateChanged);
+    VideoCacheService.releaseController(_videoUrl ?? '', _videoController);
+    _videoController = null;
     super.dispose();
   }
 
@@ -183,28 +205,7 @@ class _ActualiteDetailScreenState extends State<ActualiteDetailScreen> with Rout
 
   String _formatDate(String? dateStr) {
     if (dateStr == null || dateStr.isEmpty) return '';
-    try {
-      final date = DateTime.tryParse(dateStr);
-      if (date == null) return dateStr;
-      final diff = DateTime.now().difference(date);
-      if (diff.inDays > 365) {
-        final years = (diff.inDays / 365).floor();
-        return 'Il y a $years an${years > 1 ? 's' : ''}';
-      } else if (diff.inDays > 30) {
-        final months = (diff.inDays / 30).floor();
-        return 'Il y a $months mois';
-      } else if (diff.inDays > 0) {
-        return 'Il y a ${diff.inDays} jour${diff.inDays > 1 ? 's' : ''}';
-      } else if (diff.inHours > 0) {
-        return 'Il y a ${diff.inHours} h';
-      } else if (diff.inMinutes > 0) {
-        return 'Il y a ${diff.inMinutes} min';
-      } else {
-        return "À l'instant";
-      }
-    } catch (_) {
-      return dateStr;
-    }
+    return context.read<ActualiteProvider>().formatTimeAgo(dateStr);
   }
 
   @override
@@ -279,7 +280,7 @@ class _ActualiteDetailScreenState extends State<ActualiteDetailScreen> with Rout
                       children: [
                         // Back button
                         Align(
-                          alignment: Alignment.centerLeft,
+                          alignment: AlignmentDirectional.centerStart,
                           child: InkWell(
                             onTap: () {
                               _pauseVideo();

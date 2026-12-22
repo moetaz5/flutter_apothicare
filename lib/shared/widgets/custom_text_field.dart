@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import '../../core/constants/app_colors.dart';
 
 class CustomTextField extends StatefulWidget {
@@ -10,6 +11,8 @@ class CustomTextField extends StatefulWidget {
   final TextInputType keyboardType;
   final TextInputAction? textInputAction;
   final ValueChanged<String>? onFieldSubmitted;
+  final ValueChanged<String>? onChanged;
+  final VoidCallback? onTap;
   final String? Function(String?)? validator;
   final bool enabled;
 
@@ -23,6 +26,8 @@ class CustomTextField extends StatefulWidget {
     this.keyboardType = TextInputType.text,
     this.textInputAction,
     this.onFieldSubmitted,
+    this.onChanged,
+    this.onTap,
     this.validator,
     this.enabled = true,
   });
@@ -54,6 +59,8 @@ class _CustomTextFieldState extends State<CustomTextField> {
           obscureText: widget.isPassword ? _obscureText : false,
           keyboardType: widget.keyboardType,
           textInputAction: widget.textInputAction ?? TextInputAction.done,
+          onTap: widget.onTap,
+          onChanged: widget.onChanged,
           onFieldSubmitted: widget.onFieldSubmitted ?? (_) {
             FocusManager.instance.primaryFocus?.unfocus();
           },

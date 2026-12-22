@@ -13,6 +13,7 @@ class CongeItem {
   final String? numCnopt;
   final int status; // 0: En attente, 1: Validé, 2: Refusé
   final String? image;
+  final String? pharmacienNom;
   final DateTime? createdAt;
 
   CongeItem({
@@ -25,6 +26,7 @@ class CongeItem {
     this.numCnopt,
     this.status = 0,
     this.image,
+    this.pharmacienNom,
     this.createdAt,
   });
 
@@ -36,6 +38,22 @@ class CongeItem {
       }
     } catch (_) {}
 
+    String? resolvedPharmacien;
+    if (json['users'] is Map) {
+      final u = json['users'] as Map;
+      final nomPharmacie = (u['nom_pharmacie'] ?? '').toString().trim();
+      final nom = (u['nom'] ?? '').toString().trim();
+      final prenom = (u['prenom'] ?? '').toString().trim();
+      final fullName = '$nom $prenom'.trim();
+      if (nomPharmacie.isNotEmpty) {
+        resolvedPharmacien = nomPharmacie;
+      } else if (fullName.isNotEmpty) {
+        resolvedPharmacien = fullName;
+      }
+    } else if (json['pharmacien'] != null) {
+      resolvedPharmacien = json['pharmacien'].toString().trim();
+    }
+
     return CongeItem(
       id: json['id'] is int ? json['id'] : int.tryParse(json['id']?.toString() ?? '0') ?? 0,
       idUser: json['id_user'] is int ? json['id_user'] : int.tryParse(json['id_user']?.toString() ?? ''),
@@ -46,6 +64,7 @@ class CongeItem {
       numCnopt: json['num_cnopt']?.toString(),
       status: json['status'] is int ? json['status'] : int.tryParse(json['status']?.toString() ?? '0') ?? 0,
       image: json['image']?.toString(),
+      pharmacienNom: resolvedPharmacien,
       createdAt: parsedDate,
     );
   }
@@ -95,6 +114,13 @@ class CongeProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
 
+  void clearCache() {
+    _conges = [];
+    _isLoading = false;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
   Future<void> fetchConges({bool forceRefresh = false}) async {
     if (_conges.isNotEmpty && !forceRefresh) {
       _refreshInBackground();
@@ -130,11 +156,13 @@ class CongeProvider extends ChangeNotifier {
       }
 
       if (rawList != null) {
-        final currentUserId = StorageService.getUser()?.id;
+        final currentUser = StorageService.getUser();
+        final currentUserId = currentUser?.id;
+        final isRegionalOrAdmin = currentUser?.idRole == 4 || currentUser?.idRole == 1;
         _conges = rawList
             .whereType<Map>()
             .map((e) => CongeItem.fromJson(e))
-            .where((item) => currentUserId == null || item.idUser == null || item.idUser == currentUserId)
+            .where((item) => isRegionalOrAdmin || currentUserId == null || item.idUser == null || item.idUser == currentUserId)
             .toList();
       }
     } catch (e) {
@@ -165,15 +193,58 @@ class CongeProvider extends ChangeNotifier {
         }
       }
       if (rawList != null) {
-        final currentUserId = StorageService.getUser()?.id;
+        final currentUser = StorageService.getUser();
+        final currentUserId = currentUser?.id;
+        final isRegionalOrAdmin = currentUser?.idRole == 4 || currentUser?.idRole == 1;
         _conges = rawList
             .whereType<Map>()
             .map((e) => CongeItem.fromJson(e))
-            .where((item) => currentUserId == null || item.idUser == null || item.idUser == currentUserId)
+            .where((item) => isRegionalOrAdmin || currentUserId == null || item.idUser == null || item.idUser == currentUserId)
             .toList();
         notifyListeners();
       }
     } catch (_) {}
+  }
+
+  // Get Conge details by ID (Identique React congeGetById: POST conge/getConge avec header id)
+  Future<CongeItem?> getCongeById(int id) async {
+    try {
+      final response = await _api.post(
+        'conge/getConge',
+        data: {'id': id},
+        options: Options(headers: {'id': id.toString()}),
+      );
+      if (response.data is Map) {
+        return CongeItem.fromJson(response.data as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  // Change Conge Status for Regional (Identique React congeChangeStatus: PUT conge/changeStatus/:id)
+  Future<bool> changeCongeStatus(int id, int status) async {
+    try {
+      final response = await _api.put(
+        'conge/changeStatus/$id',
+        data: {'status': status},
+      );
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        await fetchConges(forceRefresh: true);
+        return true;
+      }
+    } catch (_) {
+      try {
+        final res2 = await _api.post(
+          'conge/changeStatus/$id',
+          data: {'status': status},
+        );
+        if (res2.statusCode == 200 || res2.statusCode == 201) {
+          await fetchConges(forceRefresh: true);
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
   }
 
   Future<String?> uploadCongeImage(String filePath) async {

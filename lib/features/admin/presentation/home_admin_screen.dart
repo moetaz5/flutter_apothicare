@@ -1,12 +1,17 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/admin_provider.dart';
 import '../../../core/providers/auth_provider.dart';
+import '../../../core/providers/messagerie_provider.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/app_update_service.dart';
+import '../../../core/services/call_service.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
+import '../../../shared/widgets/language_switcher_button.dart';
 import '../../../shared/widgets/rotating_glowing_avatar.dart';
 import 'widgets/admin_drawer.dart';
 
@@ -32,11 +37,29 @@ class _HomeAdminScreenState extends State<HomeAdminScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      AppUpdateService.checkForUpdate(context);
+      Future.delayed(const Duration(milliseconds: 600), () {
+        if (mounted) {
+          CallService.instance.ensureCallPermissionsReady(
+            promptFullScreenIfMissing: true,
+            context: context,
+          );
+        }
+      });
       final auth = context.read<AuthProvider>();
       auth.fetchUnreadNotifications();
       final admin = context.read<AdminProvider>();
       admin.fetchUsers();
       admin.fetchAnnees();
+      final currentUserId = auth.currentUser?.id;
+      if (currentUserId != null) {
+        final messagerie = context.read<MessagerieProvider>();
+        messagerie.startGlobalPolling(currentUserId);
+        messagerie.preWarmUsers(
+          userId: currentUserId,
+          idGouvernorat: auth.currentUser?.idGouvernorat,
+        );
+      }
     });
   }
 
@@ -215,6 +238,11 @@ class _HomeAdminScreenState extends State<HomeAdminScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final unreadMessagesBadge = context.select<MessagerieProvider, int>(
+      (m) => m.hasLoadedUnreadCounts
+          ? m.totalUnreadCount
+          : (m.totalUnreadCount > 0 ? m.totalUnreadCount : auth.unreadMessages),
+    );
     final user = auth.currentUser;
     final topPadding = MediaQuery.of(context).padding.top;
     final displayName = user?.nom?.trim().isNotEmpty == true
@@ -494,7 +522,7 @@ class _HomeAdminScreenState extends State<HomeAdminScreen> {
                         icon: LucideIcons.messageCircle,
                         label: 'Messagerie',
                         sublabel: 'Discussions & alertes',
-                        badgeCount: auth.unreadNotifications,
+                        badgeCount: unreadMessagesBadge,
                         color: const Color(0xFF1565C0),
                         onTap: () => Navigator.pushNamed(context, AppRoutes.messagerie),
                       ),
@@ -504,6 +532,13 @@ class _HomeAdminScreenState extends State<HomeAdminScreen> {
                         sublabel: "Assistant de l'Ordre",
                         color: const Color(0xFF455A64),
                         onTap: () => Navigator.pushNamed(context, AppRoutes.chatbot),
+                      ),
+                      _buildAdminCard(
+                        icon: LucideIcons.scanSearch,
+                        label: 'Scans déclarés',
+                        sublabel: 'Produits non trouvés',
+                        color: const Color(0xFFB45309),
+                        onTap: () => Navigator.pushNamed(context, AppRoutes.adminDeclarantScans),
                       ),
                     ],
                   ),
@@ -611,8 +646,8 @@ class _HomeAdminScreenState extends State<HomeAdminScreen> {
                 ),
               ),
 
-              // Empty placeholder to keep center badge centered
-              const SizedBox(width: 44),
+              // Language switcher on the right of the sticky navbar
+              const LanguageSwitcherButton(compact: true),
             ],
           ),
         ),

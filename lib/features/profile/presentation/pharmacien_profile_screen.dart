@@ -1,6 +1,8 @@
+import 'profile_screen.dart';
 import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -17,6 +19,7 @@ import '../../../core/services/notification_service.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
 import '../../../shared/widgets/app_logout_dialog.dart';
+import '../../../shared/widgets/language_switcher_button.dart';
 import '../../../shared/widgets/wave_clipper.dart';
 import 'edit_profile_screen.dart';
 
@@ -38,6 +41,12 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
   void initState() {
     super.initState();
     final cachedUser = context.read<AuthProvider>().currentUser;
+    if (cachedUser?.isJeunePharmacie == true || cachedUser?.idRole == 7 || cachedUser?.idRole == 8) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.pushReplacementNamed(context, AppRoutes.profile);
+      });
+      return;
+    }
     _user = cachedUser;
     _isLoading = cachedUser == null;
     _fetchUserData();
@@ -87,8 +96,9 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
 
   void _onBottomNavTapped(int index) {
     if (index == 2) return;
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushReplacementNamed(context, AppRoutes.homePharmacien);
+      Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePharmacien);
     } else if (index == 1) {
       Navigator.pushReplacementNamed(context, AppRoutes.actualites);
     } else if (index == 3) {
@@ -98,6 +108,54 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
 
   void _showLogoutDialog() {
     showAppLogoutDialog(context);
+  }
+
+  void _handleDeleteAccount() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(LucideIcons.alertTriangle, color: AppColors.error, size: 22),
+            SizedBox(width: 8),
+            Text('Supprimer le compte', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.error, fontSize: 17)),
+          ],
+        ),
+        content: const Text(
+          'Êtes-vous sûr de vouloir supprimer votre compte ? Cette action est irréversible.',
+          style: TextStyle(fontSize: 13.5, color: Color(0xFF374151)),
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler', style: TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final auth = context.read<AuthProvider>();
+              final success = await auth.deleteAccount();
+              if (mounted) {
+                if (success) {
+                  AppToast.showSuccess('Votre compte a été supprimé avec succès.');
+                  Navigator.pushNamedAndRemoveUntil(context, AppRoutes.signIn, (route) => false);
+                } else {
+                  AppToast.showError(auth.errorMessage ?? 'Impossible de supprimer votre compte.');
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.error,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text('Oui, supprimer', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _openGoogleMaps(double lat, double lng) async {
@@ -124,6 +182,7 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
   void _openImageEditor({
     required String title,
     required String type,
+    required String category,
     required List<String> currentImages,
   }) {
     showModalBottomSheet(
@@ -133,6 +192,7 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
       builder: (ctx) => _ImageEditorSheet(
         title: title,
         type: type,
+        category: category,
         currentImages: currentImages,
         onSaved: _fetchUserData,
       ),
@@ -180,6 +240,9 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final user = _user ?? auth.currentUser;
+    if (user?.isJeunePharmacie == true || user?.idRole == 7 || user?.idRole == 8) {
+      return const ProfileScreen();
+    }
     final topPadding = MediaQuery.of(context).padding.top;
 
     final displayName = user?.nom?.trim().isNotEmpty == true ? user!.nom!.trim() : 'Utilisateur';
@@ -242,16 +305,17 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                             ),
                           ),
 
-                          // Pinned "Retour" Button (Top Left)
-                          Positioned(
+                          // Pinned "Retour" Button (Top Start)
+                          PositionedDirectional(
                             top: topPadding + 12,
-                            left: 14,
+                            start: 14,
                             child: InkWell(
                               onTap: () {
                                 if (Navigator.canPop(context)) {
                                   Navigator.pop(context);
                                 } else {
-                                  Navigator.pushReplacementNamed(context, AppRoutes.homePharmacien);
+                                  final user = context.read<AuthProvider>().currentUser;
+                                  Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePharmacien);
                                 }
                               },
                               borderRadius: BorderRadius.circular(20),
@@ -288,11 +352,16 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                             ),
                           ),
 
-                          // Pinned "Modifier" Button (Top Right)
-                          Positioned(
+                          // Pinned "Modifier" Button (Top End)
+                          PositionedDirectional(
                             top: topPadding + 12,
-                            right: 14,
-                            child: InkWell(
+                            end: 14,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const LanguageSwitcherButton(compact: true),
+                                const SizedBox(width: 8),
+                                InkWell(
                               onTap: _openEditProfile,
                               borderRadius: BorderRadius.circular(20),
                               child: Container(
@@ -326,6 +395,8 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                                 ),
                               ),
                             ),
+                                ],
+                              ),
                           ),
 
                           // Centered Hero Content
@@ -419,6 +490,7 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                               onTap: () => _openImageEditor(
                                 title: 'Image de la façade',
                                 type: 'Image de la façade',
+                                category: 'facade',
                                 currentImages: _facadeImages,
                               ),
                             ),
@@ -531,6 +603,7 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                               onTap: () => _openImageEditor(
                                 title: 'Salle d\'injection',
                                 type: 'Salle d’injection',
+                                category: 'injection',
                                 currentImages: _injectionImages,
                               ),
                             ),
@@ -553,6 +626,7 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                               onTap: () => _openImageEditor(
                                 title: 'Coin Parapharmacie',
                                 type: 'Coin para',
+                                category: 'para',
                                 currentImages: _paraImages,
                               ),
                             ),
@@ -600,6 +674,32 @@ class _PharmacienProfileScreenState extends State<PharmacienProfileScreen> {
                                     icon: LucideIcons.settings,
                                     message: 'Aucun service disponible pour cet utilisateur.',
                                   ),
+                          ),
+                          const SizedBox(height: 18),
+
+                          // 7. SECTION: SUPPRESSION DE COMPTE
+                          _buildSectionCard(
+                            title: 'SUPPRESSION DE COMPTE',
+                            icon: LucideIcons.trash2,
+                            child: SizedBox(
+                              width: double.infinity,
+                              height: 48,
+                              child: ElevatedButton.icon(
+                                onPressed: _handleDeleteAccount,
+                                icon: const Icon(LucideIcons.trash2, size: 16),
+                                label: const Text(
+                                  'Supprimer mon compte',
+                                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFEF4444),
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                  shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.25),
+                                ),
+                              ),
+                            ),
                           ),
                           const SizedBox(height: 30),
                         ],
@@ -936,8 +1036,8 @@ class _CarouselViewerState extends State<_CarouselViewer> {
 
                 // Bouton Précédent
                 if (hasMultiple && _currentPage > 0)
-                  Positioned(
-                    left: 6,
+                  PositionedDirectional(
+                    start: 6,
                     child: InkWell(
                       onTap: () => _pageController.previousPage(
                         duration: const Duration(milliseconds: 300),
@@ -957,8 +1057,8 @@ class _CarouselViewerState extends State<_CarouselViewer> {
 
                 // Bouton Suivant
                 if (hasMultiple && _currentPage < widget.images.length - 1)
-                  Positioned(
-                    right: 6,
+                  PositionedDirectional(
+                    end: 6,
                     child: InkWell(
                       onTap: () => _pageController.nextPage(
                         duration: const Duration(milliseconds: 300),
@@ -1010,12 +1110,14 @@ class _CarouselViewerState extends State<_CarouselViewer> {
 class _ImageEditorSheet extends StatefulWidget {
   final String title;
   final String type;
+  final String category;
   final List<String> currentImages;
   final VoidCallback onSaved;
 
   const _ImageEditorSheet({
     required this.title,
     required this.type,
+    required this.category,
     required this.currentImages,
     required this.onSaved,
   });
@@ -1025,20 +1127,125 @@ class _ImageEditorSheet extends StatefulWidget {
 }
 
 class _ImageEditorSheetState extends State<_ImageEditorSheet> {
-  File? _selectedFile;
+  final List<File> _selectedFiles = [];
+  late List<UserImageFileItem> _currentItems;
   bool _isUploading = false;
+  int? _deletingFileId;
+
+  @override
+  void initState() {
+    super.initState();
+    final cached = context.read<AuthProvider>().getUserImageItems(widget.category);
+    if (cached.isNotEmpty) {
+      _currentItems = List<UserImageFileItem>.from(cached);
+    } else {
+      _currentItems = widget.currentImages
+          .map(
+            (fn) => UserImageFileItem(
+              imageId: 0,
+              fileId: 0,
+              filename: fn,
+              type: widget.type,
+            ),
+          )
+          .toList();
+    }
+  }
+
+  Future<void> _confirmAndDeleteCurrentImage(UserImageFileItem item) async {
+    if (_deletingFileId != null || item.imageId <= 0) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Supprimer cette image ?',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        ),
+        content: const Text(
+          'Cette photo sera supprimée définitivement de votre profil.',
+          style: TextStyle(fontSize: 14, color: Color(0xFF4B5563)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text(
+              'Annuler',
+              style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF6B7280)),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text(
+              'Supprimer',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deletingFileId = item.fileId);
+    final auth = context.read<AuthProvider>();
+    final success = await auth.deleteUserImageFile(item);
+
+    if (!mounted) return;
+    if (success) {
+      final refreshed = auth.getUserImageItems(widget.category);
+      setState(() {
+        _deletingFileId = null;
+        _currentItems = List<UserImageFileItem>.from(refreshed);
+      });
+      widget.onSaved();
+      AppToast.showSuccess('Image supprimée avec succès !');
+    } else {
+      setState(() => _deletingFileId = null);
+      AppToast.showError('Impossible de supprimer cette image.');
+    }
+  }
+
+  void _appendFiles(Iterable<XFile> pickedFiles) {
+    final existingPaths = _selectedFiles.map((f) => f.path).toSet();
+    final newFiles = <File>[];
+    for (final xFile in pickedFiles) {
+      if (existingPaths.add(xFile.path)) {
+        newFiles.add(File(xFile.path));
+      }
+    }
+    if (newFiles.isNotEmpty) {
+      setState(() => _selectedFiles.addAll(newFiles));
+    }
+  }
 
   Future<void> _pickImage(ImageSource source) async {
     try {
       final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: source,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 85,
-      );
-      if (picked != null) {
-        setState(() => _selectedFile = File(picked.path));
+      if (source == ImageSource.gallery) {
+        final pickedList = await picker.pickMultiImage(
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+        _appendFiles(pickedList);
+      } else {
+        final picked = await picker.pickImage(
+          source: ImageSource.camera,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+        if (picked != null) {
+          _appendFiles([picked]);
+        }
       }
     } catch (_) {
       AppToast.showError("Impossible d'accéder à la source d'image.");
@@ -1046,19 +1253,22 @@ class _ImageEditorSheetState extends State<_ImageEditorSheet> {
   }
 
   Future<void> _handleUpload() async {
-    if (_selectedFile == null) return;
+    if (_selectedFiles.isEmpty) return;
     setState(() => _isUploading = true);
     final auth = context.read<AuthProvider>();
 
-    final success = await auth.uploadUserImage(
-      filePath: _selectedFile!.path,
+    final success = await auth.uploadUserImages(
+      filePaths: _selectedFiles.map((f) => f.path).toList(),
       type: widget.type,
     );
 
     if (mounted) setState(() => _isUploading = false);
 
     if (success) {
-      AppToast.showSuccess('Image mise à jour avec succès !');
+      final msg = _selectedFiles.length == 1
+          ? 'Image mise à jour avec succès !'
+          : '${_selectedFiles.length} images ajoutées avec succès !';
+      AppToast.showSuccess(msg);
       if (mounted) {
         Navigator.pop(context);
         widget.onSaved();
@@ -1141,7 +1351,7 @@ class _ImageEditorSheetState extends State<_ImageEditorSheet> {
           const SizedBox(height: 16),
 
           // Current images (if any)
-          if (widget.currentImages.isNotEmpty) ...[
+          if (_currentItems.isNotEmpty) ...[
             const Text(
               'IMAGE(S) ACTUELLE(S)',
               style: TextStyle(
@@ -1156,33 +1366,87 @@ class _ImageEditorSheetState extends State<_ImageEditorSheet> {
               height: 100,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                itemCount: widget.currentImages.length,
+                itemCount: _currentItems.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 10),
                 itemBuilder: (ctx, i) {
-                  final fn = widget.currentImages[i];
+                  final item = _currentItems[i];
+                  final fn = item.filename;
                   final url = fn.startsWith('http') ? fn : '${AppConstants.backBaseUrl}uploads/$fn';
-                  return ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: CachedNetworkImage(
-                      imageUrl: url,
-                      width: 120,
-                      height: 100,
-                      fit: BoxFit.cover,
-                      placeholder: (_, __) => Container(
-                        width: 120,
-                        height: 100,
-                        color: Colors.grey.shade100,
-                        child: const Center(
-                          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primaryGreen),
+                  final isDeletingThis = _deletingFileId != null && _deletingFileId == item.fileId;
+                  return Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: CachedNetworkImage(
+                          imageUrl: url,
+                          width: 120,
+                          height: 100,
+                          fit: BoxFit.cover,
+                          placeholder: (_, __) => Container(
+                            width: 120,
+                            height: 100,
+                            color: Colors.grey.shade100,
+                            child: const Center(
+                              child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primaryGreen),
+                            ),
+                          ),
+                          errorWidget: (_, __, ___) => Container(
+                            width: 120,
+                            height: 100,
+                            color: Colors.grey.shade200,
+                            child: const Icon(LucideIcons.imageOff, color: Colors.grey),
+                          ),
                         ),
                       ),
-                      errorWidget: (_, __, ___) => Container(
-                        width: 120,
-                        height: 100,
-                        color: Colors.grey.shade200,
-                        child: const Icon(LucideIcons.imageOff, color: Colors.grey),
-                      ),
-                    ),
+                      if (isDeletingThis)
+                        Positioned.fill(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Center(
+                              child: SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (item.imageId > 0)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: InkWell(
+                            onTap: (_isUploading || _deletingFileId != null)
+                                ? null
+                                : () => _confirmAndDeleteCurrentImage(item),
+                            borderRadius: BorderRadius.circular(16),
+                            child: Container(
+                              padding: const EdgeInsets.all(5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEF4444).withValues(alpha: 0.92),
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.2),
+                                    blurRadius: 4,
+                                  ),
+                                ],
+                              ),
+                              child: const Icon(
+                                LucideIcons.trash2,
+                                size: 13,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   );
                 },
               ),
@@ -1191,46 +1455,68 @@ class _ImageEditorSheetState extends State<_ImageEditorSheet> {
           ],
 
           // Selected preview or pick buttons
-          if (_selectedFile != null) ...[
-            const Text(
-              'NOUVELLE IMAGE SÉLECTIONNÉE',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF6B7280),
-                letterSpacing: 0.5,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Stack(
+          if (_selectedFiles.isNotEmpty) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Image.file(
-                    _selectedFile!,
-                    width: double.infinity,
-                    height: 180,
-                    fit: BoxFit.cover,
+                Text(
+                  _selectedFiles.length == 1
+                      ? 'NOUVELLE IMAGE SÉLECTIONNÉE'
+                      : 'NOUVELLES IMAGES SÉLECTIONNÉES (${_selectedFiles.length})',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF6B7280),
+                    letterSpacing: 0.5,
                   ),
                 ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: InkWell(
-                    onTap: () => setState(() => _selectedFile = null),
-                    borderRadius: BorderRadius.circular(20),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.6),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(LucideIcons.x, size: 16, color: Colors.white),
+                InkWell(
+                  onTap: _isUploading ? null : () => _pickImage(ImageSource.gallery),
+                  borderRadius: BorderRadius.circular(12),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(LucideIcons.plus, size: 13, color: AppColors.primaryGreen),
+                        SizedBox(width: 4),
+                        Text(
+                          'Ajouter',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.primaryGreen,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 10),
+            if (_selectedFiles.length == 1)
+              _buildSelectedThumbnail(
+                file: _selectedFiles.first,
+                index: 0,
+                width: double.infinity,
+                height: 180,
+              )
+            else
+              SizedBox(
+                height: 140,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _selectedFiles.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 10),
+                  itemBuilder: (_, index) => _buildSelectedThumbnail(
+                    file: _selectedFiles[index],
+                    index: index,
+                    width: 140,
+                    height: 140,
+                  ),
+                ),
+              ),
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
@@ -1241,7 +1527,11 @@ class _ImageEditorSheetState extends State<_ImageEditorSheet> {
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                     : const Icon(LucideIcons.uploadCloud, size: 18),
                 label: Text(
-                  _isUploading ? 'Téléversement en cours…' : 'Enregistrer cette image',
+                  _isUploading
+                      ? 'Téléversement en cours…'
+                      : (_selectedFiles.length == 1
+                          ? 'Enregistrer cette image'
+                          : 'Enregistrer ces ${_selectedFiles.length} images'),
                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
                 ),
                 style: ElevatedButton.styleFrom(
@@ -1320,6 +1610,45 @@ class _ImageEditorSheetState extends State<_ImageEditorSheet> {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildSelectedThumbnail({
+    required File file,
+    required int index,
+    required double width,
+    required double height,
+  }) {
+    return Stack(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Image.file(
+            file,
+            width: width,
+            height: height,
+            fit: BoxFit.cover,
+          ),
+        ),
+        Positioned(
+          top: 8,
+          right: 8,
+          child: InkWell(
+            onTap: _isUploading
+                ? null
+                : () => setState(() => _selectedFiles.removeAt(index)),
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.6),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(LucideIcons.x, size: 16, color: Colors.white),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -2171,7 +2500,7 @@ class _MesInformationsEditSheetState extends State<_MesInformationsEditSheet> {
                   controller: _passwordController,
                   obscureText: !_showPassword,
                   style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF163820)),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'Nouveau mot de passe',
                     hintStyle: TextStyle(fontSize: 13, color: Color(0xFF9CA3AF)),
                     border: InputBorder.none,

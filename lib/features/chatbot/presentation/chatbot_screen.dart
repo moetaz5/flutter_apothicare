@@ -1,5 +1,6 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -72,6 +73,25 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
 
       controller.setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (NavigationRequest request) {
+            final uri = Uri.tryParse(request.url);
+            if (uri == null) return NavigationDecision.prevent;
+            if (request.url == 'about:blank') {
+              return NavigationDecision.navigate;
+            }
+            const allowedHosts = {
+              'cerebogeo.medicacom.tn',
+              'www.apothicare.tn',
+              'apothicare.tn',
+            };
+            if (uri.scheme == 'https') {
+              if (allowedHosts.contains(uri.host.toLowerCase())) {
+                return NavigationDecision.navigate;
+              }
+              launchUrl(uri, mode: LaunchMode.externalApplication);
+            }
+            return NavigationDecision.prevent;
+          },
           onProgress: (int progress) {
             if (mounted) {
               // Throttle rebuilds to avoid dropped frames
@@ -137,12 +157,13 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
   }
 
   void _onBottomNavTapped(int index) {
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushNamedAndRemoveUntil(context, AppRoutes.homePharmacien, (r) => false);
+      Navigator.pushNamedAndRemoveUntil(context, user?.homeRoute ?? AppRoutes.homePatient, (r) => false);
     } else if (index == 1) {
       Navigator.pushNamed(context, AppRoutes.actualites);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }

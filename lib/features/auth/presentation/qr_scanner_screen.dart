@@ -1,15 +1,23 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter/services.dart';
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/patient_provider.dart';
 import '../../../core/routes/app_routes.dart';
@@ -32,19 +40,73 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
 
   final MobileScannerController _scannerController = MobileScannerController(
     autoStart: true,
-    detectionSpeed: DetectionSpeed.noDuplicates,
+    detectionSpeed: DetectionSpeed.normal,
+    detectionTimeoutMs: 120,
     facing: CameraFacing.back,
     returnImage: true,
+    // Restreindre aux formats pharmaceutiques réels (élimine les faux positifs ITF / Codabar / Code39 sur le texte ou les rayures)
+    formats: const [
+      BarcodeFormat.ean13,
+      BarcodeFormat.ean8,
+      BarcodeFormat.upcA,
+      BarcodeFormat.upcE,
+      BarcodeFormat.code128,
+      BarcodeFormat.dataMatrix,
+      BarcodeFormat.qrCode,
+    ],
   );
 
   final ImagePicker _imagePicker = ImagePicker();
   final GlobalKey _viewfinderKey = GlobalKey();
 
   bool _isProcessing = false;
+  bool _isResultSheetOpen = false;
   Uint8List? _lastFrameBytes;
+  String? _pendingBarcodeCandidate;
+  DateTime? _pendingBarcodeAt;
+  int _pendingBarcodeHits = 0;
   bool _hasPermission = false;
   bool _isPermissionPermanentlyDenied = false;
   bool _isCheckingPermission = true;
+  Offset? _focusPointOffset;
+  int _focusAnimKey = 0;
+  Timer? _focusTimer;
+
+  ({dynamic patientId, List<dynamic>? extraTreatments, bool isSelectionMode}) _resolveRouteArgs() {
+    final args = ModalRoute.of(context)?.settings.arguments;
+    final currentUser = context.read<AuthProvider>().currentUser;
+    if (args is Map) {
+      final pid = args['patientId'] ??
+          args['id_patient'] ??
+          ((currentUser?.isPatient == true || currentUser?.idRole == 3) ? currentUser?.id : null);
+      final extra = args['extraTreatments'] is List ? args['extraTreatments'] as List<dynamic> : null;
+      final isSel = args['isSelectionMode'] == true;
+      return (patientId: pid, extraTreatments: extra, isSelectionMode: isSel);
+    }
+    final fallbackPid = (currentUser?.isPatient == true || currentUser?.idRole == 3) ? currentUser?.id : null;
+    return (patientId: fallbackPid, extraTreatments: null, isSelectionMode: false);
+  }
+
+  Future<void> _ensurePatientDataLoaded() async {
+    if (!mounted) return;
+    final patientProv = context.read<PatientProvider>();
+    final resolved = _resolveRouteArgs();
+    final futures = <Future<dynamic>>[];
+
+    if (patientProv.allMedicamentsList.isEmpty) {
+      futures.add(patientProv.fetchAllMedicaments());
+    }
+    final targetPid = resolved.patientId;
+    if (targetPid != null && patientProv.lastFetchedPatientId != targetPid.toString()) {
+      futures.add(patientProv.fetchMedicamentsByPatient(targetPid));
+    }
+
+    if (futures.isNotEmpty) {
+      try {
+        await Future.wait(futures).timeout(const Duration(seconds: 6), onTimeout: () => <dynamic>[]);
+      } catch (_) {}
+    }
+  }
 
   @override
   void initState() {
@@ -52,7 +114,13 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
     WidgetsBinding.instance.addObserver(this);
     _checkAndRequestCameraPermission();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<PatientProvider>().fetchAllMedicaments();
+      if (!mounted) return;
+      final patientProv = context.read<PatientProvider>();
+      final resolved = _resolveRouteArgs();
+      patientProv.fetchAllMedicaments();
+      if (resolved.patientId != null) {
+        patientProv.fetchMedicamentsByPatient(resolved.patientId);
+      }
     });
   }
 
@@ -69,9 +137,55 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
 
   @override
   void dispose() {
+    _focusTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _scannerController.dispose();
     super.dispose();
+  }
+
+  void _handleTapToFocus(TapDownDetails details, BoxConstraints constraints) {
+    if (!_hasPermission || _isCheckingPermission || _isProcessing) return;
+    final widgetSize = constraints.biggest;
+    if (widgetSize.width <= 0 || widgetSize.height <= 0) return;
+
+    final local = details.localPosition;
+    final state = _scannerController.value;
+    final bool isLandscape =
+        state.deviceOrientation == DeviceOrientation.landscapeLeft ||
+        state.deviceOrientation == DeviceOrientation.landscapeRight;
+    final Size previewSize = isLandscape ? state.size.flipped : state.size;
+
+    double nx;
+    double ny;
+    if (previewSize.width > 0 && previewSize.height > 0) {
+      final double sx = widgetSize.width / previewSize.width;
+      final double sy = widgetSize.height / previewSize.height;
+      final double scale = math.max(sx, sy);
+      final double fittedW = previewSize.width * scale;
+      final double fittedH = previewSize.height * scale;
+      final double offsetX = (widgetSize.width - fittedW) / 2.0;
+      final double offsetY = (widgetSize.height - fittedH) / 2.0;
+      nx = ((local.dx - offsetX) / fittedW).clamp(0.0, 1.0);
+      ny = ((local.dy - offsetY) / fittedH).clamp(0.0, 1.0);
+    } else {
+      nx = (local.dx / widgetSize.width).clamp(0.0, 1.0);
+      ny = (local.dy / widgetSize.height).clamp(0.0, 1.0);
+    }
+
+    _scannerController.setFocusPoint(Offset(nx, ny));
+
+    _focusTimer?.cancel();
+    setState(() {
+      _focusPointOffset = local;
+      _focusAnimKey++;
+    });
+    _focusTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) {
+        setState(() {
+          _focusPointOffset = null;
+        });
+      }
+    });
   }
 
   void _onPermissionButtonPressed() async {
@@ -206,62 +320,77 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
     if (mounted) setState(() {});
   }
 
+  Future<String?> _captureViewfinderBase64() async {
+    Uint8List? imageBytes = _lastFrameBytes;
+    bool isPng = false;
+    if (imageBytes == null || imageBytes.isEmpty) {
+      try {
+        final boundary = _viewfinderKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+        if (boundary != null) {
+          final image = await boundary.toImage(pixelRatio: 1.5);
+          final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (byteData != null) {
+            imageBytes = byteData.buffer.asUint8List();
+            isPng = true;
+          }
+        }
+      } catch (err) {
+        debugPrint('Viewfinder capture error: $err');
+      }
+    }
+    if (imageBytes == null || imageBytes.isEmpty) return null;
+    final prefix = isPng ? 'data:image/png;base64,' : 'data:image/jpeg;base64,';
+    return '$prefix${base64Encode(imageBytes)}';
+  }
+
   /// Instant direct scan of whatever is currently in the camera viewfinder frame (NO external camera app)
   Future<void> _handleDirectScan() async {
-    if (_isProcessing) return;
+    if (_isProcessing || _isResultSheetOpen) return;
 
+    final String? imageSrc = await _captureViewfinderBase64();
+    if (!mounted) return;
+    final scanTimestamp = DateTime.now();
+
+    _focusTimer?.cancel();
     setState(() {
       _isProcessing = true;
+      _focusPointOffset = null;
     });
 
     try {
-      Uint8List? imageBytes = _lastFrameBytes;
-
-      // Capture direct snapshot from current on-screen viewfinder widget
-      if (imageBytes == null || imageBytes.isEmpty) {
-        try {
-          final boundary = _viewfinderKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-          if (boundary != null) {
-            final image = await boundary.toImage(pixelRatio: 2.0);
-            final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-            if (byteData != null) {
-              imageBytes = byteData.buffer.asUint8List();
-            }
-          }
-        } catch (err) {
-          debugPrint('Viewfinder capture error: $err');
-        }
-      }
-
-      String? imageSrc;
-      if (imageBytes != null && imageBytes.isNotEmpty) {
-        final base64Image = base64Encode(imageBytes);
-        imageSrc = 'data:image/jpeg;base64,$base64Image';
-      }
-
-      if (!mounted) return;
       final patientProvider = context.read<PatientProvider>();
       final product = await patientProvider.getProduit(imageSrc: imageSrc);
+      await _ensurePatientDataLoaded();
 
       if (mounted) {
         setState(() {
           _isProcessing = false;
         });
-        await _showProductResultSheet(product);
+        await _showProductResultSheet(
+          product,
+          captureBase64: imageSrc,
+          scanType: 'photo',
+          scanTimestamp: scanTimestamp,
+        );
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _isProcessing = false;
         });
-        await _showProductResultSheet(null);
+        await _showProductResultSheet(
+          null,
+          captureBase64: imageSrc,
+          scanType: 'photo',
+          scanTimestamp: scanTimestamp,
+        );
       }
     }
   }
 
   /// Scan from Gallery
   Future<void> _handleGalleryScan() async {
-    if (_isProcessing) return;
+    if (_isProcessing || _isResultSheetOpen) return;
 
     try {
       final XFile? pickedFile = await _imagePicker.pickImage(
@@ -277,70 +406,179 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
         _isProcessing = true;
       });
 
+      final scanTimestamp = DateTime.now();
       final bytes = await pickedFile.readAsBytes();
       final base64Image = base64Encode(bytes);
       final imageSrc = 'data:image/jpeg;base64,$base64Image';
 
       if (!mounted) return;
-      final patientProvider = context.read<PatientProvider>();
-      final product = await patientProvider.getProduit(imageSrc: imageSrc);
+      try {
+        final patientProvider = context.read<PatientProvider>();
+        final product = await patientProvider.getProduit(imageSrc: imageSrc);
+        await _ensurePatientDataLoaded();
 
-      if (mounted) {
-        setState(() {
-          _isProcessing = false;
-        });
-        await _showProductResultSheet(product);
+        if (mounted) {
+          setState(() {
+            _isProcessing = false;
+          });
+          await _showProductResultSheet(
+            product,
+            captureBase64: imageSrc,
+            scanType: 'galerie',
+            scanTimestamp: scanTimestamp,
+          );
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _isProcessing = false;
+          });
+          await _showProductResultSheet(
+            null,
+            captureBase64: imageSrc,
+            scanType: 'galerie',
+            scanTimestamp: scanTimestamp,
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _isProcessing = false;
         });
-        AppToast.showError('Erreur lors de la sélection : ${e.toString()}', context);
+        await _showProductResultSheet(
+          null,
+          scanType: 'galerie',
+          scanTimestamp: DateTime.now(),
+        );
       }
     }
   }
 
-  /// Handle automatic barcode detection if visible
-  Future<void> _handleBarcodeDetected(String rawCode) async {
-    if (_isProcessing) return;
+  dynamic _findMedicamentByBarcode(List<dynamic> allMeds, String rawCode) {
+    final cleanCode = rawCode.trim();
+    if (cleanCode.isEmpty) return null;
+    final noLeadingZeros = cleanCode.replaceFirst(RegExp(r'^0+'), '');
 
-    setState(() {
-      _isProcessing = true;
-    });
-
-    final patientProvider = context.read<PatientProvider>();
-    final allMeds = patientProvider.allMedicamentsList;
-
-    // Check local medication catalog first
-    dynamic matchedLocal;
-    for (var m in allMeds) {
+    for (final m in allMeds) {
+      if (m is! Map) continue;
       final codeStr = (m['code_barre'] ?? m['code'] ?? '').toString().trim();
-      if (codeStr.isNotEmpty && codeStr == rawCode) {
-        matchedLocal = m;
-        break;
+      if (codeStr.isEmpty) continue;
+      if (codeStr == cleanCode ||
+          (noLeadingZeros.isNotEmpty &&
+              codeStr.replaceFirst(RegExp(r'^0+'), '') == noLeadingZeros)) {
+        return m;
       }
     }
+    return null;
+  }
 
-    Map<String, dynamic>? productResult;
-    if (matchedLocal != null) {
-      productResult = {
-        'is_match_found': true,
-        'matched_product_name': matchedLocal['produit'] ?? matchedLocal['nom'] ?? 'Médicament',
-        'code_barre': rawCode,
-        'dci': matchedLocal['dci'] ?? matchedLocal['dosage'] ?? matchedLocal['composition'],
-        'indication': matchedLocal['indication'] ?? matchedLocal['contre_indication'],
-        'classes': matchedLocal['classes'] ?? matchedLocal['forme'],
-        'mode_voie_administration': matchedLocal['mode_voie_administration'] ?? matchedLocal['voie'],
-        'prise_repas': matchedLocal['prise_repas'],
-        'grossesse': matchedLocal['grossesse'],
-        'allaitement': matchedLocal['allaitement'],
-      };
+  bool _isPlausibleBarcode(Barcode barcode, String code) {
+    if (code.length < 8) return false;
+    final fmt = barcode.format;
+    if (fmt == BarcodeFormat.ean13) {
+      return RegExp(r'^\d{13}$').hasMatch(code);
+    }
+    if (fmt == BarcodeFormat.ean8) {
+      return RegExp(r'^\d{8}$').hasMatch(code);
+    }
+    if (fmt == BarcodeFormat.upcA) {
+      return RegExp(r'^\d{12}$').hasMatch(code);
+    }
+    if (fmt == BarcodeFormat.upcE) {
+      return RegExp(r'^\d{6,8}$').hasMatch(code);
+    }
+    if (fmt == BarcodeFormat.code128) {
+      return code.length >= 8 && RegExp(r'^[A-Za-z0-9\-_.]+$').hasMatch(code);
+    }
+    // QR / DataMatrix
+    return code.length >= 8;
+  }
+
+  void _resetBarcodeCandidate() {
+    _pendingBarcodeCandidate = null;
+    _pendingBarcodeAt = null;
+    _pendingBarcodeHits = 0;
+  }
+
+  /// Handle automatic barcode detection (100% unlimited, never consumes the 3/day photo scan quota)
+  Future<void> _handleBarcodeDetected(String rawCode) async {
+    if (_isProcessing || _isResultSheetOpen) return;
+    final cleanCode = rawCode.trim();
+    if (cleanCode.isEmpty) return;
+
+    final scanTimestamp = DateTime.now();
+    final String? captureBase64 = await _captureViewfinderBase64();
+    if (!mounted) return;
+
+    _focusTimer?.cancel();
+    setState(() {
+      _isProcessing = true;
+      _focusPointOffset = null;
+    });
+
+    await _ensurePatientDataLoaded();
+    if (!mounted) return;
+    final patientProvider = context.read<PatientProvider>();
+    final resolvedArgs = _resolveRouteArgs();
+
+    // 1. Appel de l'API backend /patient/getProduitByCodeBarre pour récupérer le
+    // produit + le résultat d'interaction calculé côté serveur (danger / précaution / aucune)
+    Map<String, dynamic>? serverBarcodeResult;
+    try {
+      serverBarcodeResult = await patientProvider.getProduitByCodeBarre(
+        cleanCode,
+        patientId: resolvedArgs.patientId,
+      );
+    } catch (_) {}
+    if (!mounted) return;
+
+    Map<String, dynamic> productResult;
+    if (serverBarcodeResult != null) {
+      productResult = serverBarcodeResult;
     } else {
-      // Query backend API getProduit
-      final apiProduct = await patientProvider.getProduit(codeBarre: rawCode);
-      if (apiProduct != null) {
-        productResult = apiProduct;
+      // Fallback local si le serveur est injoignable
+      dynamic matchedLocal = _findMedicamentByBarcode(
+        patientProvider.allMedicamentsList,
+        cleanCode,
+      );
+
+      if (matchedLocal == null) {
+        try {
+          await patientProvider.fetchAllMedicaments().timeout(const Duration(seconds: 6));
+        } catch (_) {}
+        if (!mounted) return;
+        matchedLocal = _findMedicamentByBarcode(
+          patientProvider.allMedicamentsList,
+          cleanCode,
+        );
+      }
+
+      if (matchedLocal != null) {
+        final enriched = patientProvider.enrichMedicamentWithStoredInteractions(
+          Map<String, dynamic>.from(matchedLocal as Map),
+        );
+        productResult = {
+          ...enriched,
+          'is_match_found': true,
+          'matched_product_name': enriched['produit'] ?? enriched['nom'] ?? 'Médicament',
+          'code_barre': cleanCode,
+          'dci': enriched['dci'] ?? enriched['dosage'] ?? enriched['composition'],
+          'indication': enriched['indication'] ?? enriched['contre_indication'],
+          'classes': enriched['classes'] ?? enriched['forme'],
+          'mode_voie_administration': enriched['mode_voie_administration'] ?? enriched['voie'],
+          'prise_repas': enriched['prise_repas'],
+          'grossesse': enriched['grossesse'],
+          'allaitement': enriched['allaitement'],
+          'association_precaution': enriched['association_precaution'] ?? enriched['precaution_emploi'],
+          'association_dangereuse': enriched['association_dangereuse'] ?? enriched['interaction_dangereuse'],
+        };
+      } else {
+        productResult = {
+          'is_match_found': false,
+          'code_barre': cleanCode,
+          'message': 'Le produit scanné ne correspond pas à un médicament',
+        };
       }
     }
 
@@ -348,255 +586,863 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
       setState(() {
         _isProcessing = false;
       });
-      await _showProductResultSheet(productResult);
+      await _showProductResultSheet(
+        productResult,
+        isBarcodeScan: true,
+        captureBase64: captureBase64,
+        scanType: 'qrcode',
+        scanTimestamp: scanTimestamp,
+      );
+    }
+  }
+
+  Widget _buildInteractionAlertBanner(Map<String, dynamic> interaction) {
+    final level = (interaction['level'] ?? 'none').toString();
+    final title = (interaction['title'] ?? 'Aucune interaction détectée').toString();
+    final details = (interaction['details'] ?? '').toString().trim();
+    final scannedDci = (interaction['scannedDci'] ?? '').toString().trim();
+
+    final Color bgColor;
+    final Color borderColor;
+    final Color iconBgColor;
+    final Color textColor;
+    final IconData iconData;
+
+    if (level == 'danger') {
+      bgColor = const Color(0xFFFEF2F2);
+      borderColor = const Color(0xFFEF4444);
+      iconBgColor = const Color(0xFFFEE2E2);
+      textColor = const Color(0xFFB91C1C);
+      iconData = LucideIcons.octagonAlert;
+    } else if (level == 'precaution') {
+      bgColor = const Color(0xFFFFFBEB);
+      borderColor = const Color(0xFFF59E0B);
+      iconBgColor = const Color(0xFFFEF3C7);
+      textColor = const Color(0xFFB45309);
+      iconData = LucideIcons.triangleAlert;
+    } else {
+      bgColor = const Color(0xFFECFDF5);
+      borderColor = const Color(0xFF10B981);
+      iconBgColor = const Color(0xFFD1FAE5);
+      textColor = const Color(0xFF047857);
+      iconData = LucideIcons.shieldCheck;
+    }
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: borderColor, width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: borderColor.withValues(alpha: 0.14),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: iconBgColor,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(iconData, color: textColor, size: 21),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: textColor,
+                    height: 1.25,
+                  ),
+                ),
+                if (details.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    details,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: textColor.withValues(alpha: 0.88),
+                      height: 1.3,
+                    ),
+                  ),
+                ],
+                if (level == 'none') ...[
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Il faut toujours vérifier avec votre médecin et votre pharmacien.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFDC2626),
+                      height: 1.3,
+                    ),
+                  ),
+                ],
+                if (scannedDci.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: iconBgColor,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'DCI : $scannedDci',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openRcpPdf(
+    Map<String, dynamic> prod,
+    BuildContext sheetCtx,
+  ) async {
+    final rawBase64 = (prod['rcp_base64'] ?? '').toString().trim();
+    final rawLink = (prod['lien_rcp'] ??
+            prod['rcp_pdf'] ??
+            prod['rcp'] ??
+            prod['lien_notice'] ??
+            '')
+        .toString()
+        .trim();
+
+    if (rawBase64.isNotEmpty && rawBase64.toLowerCase() != 'null') {
+      try {
+        final b64Clean = (rawBase64.contains(',')
+                ? rawBase64.split(',').last
+                : rawBase64)
+            .replaceAll(RegExp(r'\s+'), '');
+        final bytes = base64Decode(b64Clean);
+        final tempDir = await getTemporaryDirectory();
+        final rawName = (prod['matched_product_name'] ??
+                prod['produit'] ??
+                prod['nom'] ??
+                'medicament')
+            .toString()
+            .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_');
+        final file = File(
+          '${tempDir.path}${Platform.pathSeparator}rcp_${rawName}_${DateTime.now().millisecondsSinceEpoch}.pdf',
+        );
+        await file.writeAsBytes(bytes, flush: true);
+        final openResult = await OpenFilex.open(file.path, type: 'application/pdf');
+        if (openResult.type != ResultType.done && sheetCtx.mounted) {
+          AppToast.showError(
+            'Impossible d\'ouvrir le fichier RCP PDF',
+            sheetCtx,
+          );
+        }
+        return;
+      } catch (e) {
+        debugPrint('Error decoding/opening rcp_base64: $e');
+        if (sheetCtx.mounted) {
+          AppToast.showError(
+            'Impossible d\'ouvrir le fichier RCP PDF',
+            sheetCtx,
+          );
+        }
+        return;
+      }
+    }
+
+    if (rawLink.isNotEmpty && rawLink.toLowerCase() != 'null') {
+      final urlStr = (rawLink.startsWith('http://') || rawLink.startsWith('https://'))
+          ? rawLink
+          : '${AppConstants.backBaseUrl}${rawLink.startsWith('/') ? rawLink.substring(1) : rawLink}';
+      final uri = Uri.tryParse(urlStr);
+      if (uri != null && await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    }
+
+    if (sheetCtx.mounted) {
+      AppToast.showInfo(
+        'Aucun fichier RCP disponible pour ce médicament pour le moment',
+        sheetCtx,
+      );
     }
   }
 
   /// Show product bottom sheet popup (100% identical to React CamPhotoPopup.jsx)
-  Future<void> _showProductResultSheet(Map<String, dynamic>? product) async {
+  Future<void> _showProductResultSheet(
+    Map<String, dynamic>? product, {
+    bool isBarcodeScan = false,
+    String? captureBase64,
+    String? scanType,
+    DateTime? scanTimestamp,
+  }) async {
+    if (_isResultSheetOpen) return;
+    _isResultSheetOpen = true;
     try {
-      if (_scannerController.value.isRunning) {
-        await _scannerController.stop();
-      }
+      await _scannerController.stop();
     } catch (_) {}
 
-    if (!mounted) return;
-    await showModalBottomSheet(
+    if (!mounted) {
+      _isResultSheetOpen = false;
+      return;
+    }
+    final resolvedArgs = _resolveRouteArgs();
+    final patientProvider = context.read<PatientProvider>();
+    final bool isServerCheckedProduct = product != null &&
+        (product['interaction_checked_by_server'] == true ||
+            (product.containsKey('association_dangereuse') &&
+                product.containsKey('association_precaution')));
+    final Map<String, dynamic>? workingProduct = product != null
+        ? (isServerCheckedProduct
+            ? Map<String, dynamic>.from(product)
+            : patientProvider.enrichMedicamentWithStoredInteractions(Map<String, dynamic>.from(product)))
+        : null;
+
+    bool isDeclaring = false;
+    bool isDeclared = false;
+
+    try {
+      await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        final isMatchFound = product != null &&
-            (product['is_match_found'] == true ||
-                product['matched_product_name'] != null ||
-                product['produit'] != null ||
-                product['nom'] != null);
+      builder: (ctx) => Consumer<PatientProvider>(
+        builder: (consumerCtx, livePatientProv, _) {
+          return StatefulBuilder(
+            builder: (sheetCtx, setSheetState) {
+              final currentProd = workingProduct != null
+                  ? (isServerCheckedProduct
+                      ? Map<String, dynamic>.from(workingProduct)
+                      : livePatientProv.enrichMedicamentWithStoredInteractions(
+                          Map<String, dynamic>.from(workingProduct),
+                        ))
+                  : null;
+              final isLimitReached = !isBarcodeScan &&
+                  currentProd != null &&
+                  (currentProd['limit_reached'] == true ||
+                      currentProd['limit_reached']?.toString().toLowerCase() == 'true' ||
+                      currentProd['limit_reached'] == 1);
 
-        final productName = product?['matched_product_name'] ??
-            product?['produit'] ??
-            product?['nom'] ??
-            product?['detected_name_from_image'] ??
-            'Médicament détecté';
+              final explicitNoMatch = currentProd != null &&
+                  (currentProd['is_match_found'] == false ||
+                      currentProd['is_match_found']?.toString().toLowerCase() == 'false');
 
-        return Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(26),
-              topRight: Radius.circular(26),
+              final isMatchFound = !isLimitReached &&
+                  !explicitNoMatch &&
+                  currentProd != null &&
+                  (currentProd['is_match_found'] == true ||
+                      currentProd['matched_product_name'] != null ||
+                      currentProd['produit'] != null ||
+                      currentProd['nom'] != null);
+
+              final productName = currentProd?['matched_product_name'] ??
+                  currentProd?['produit'] ??
+                  currentProd?['nom'] ??
+                  currentProd?['detected_name_from_image'] ??
+                  'Médicament détecté';
+
+              final interaction = isMatchFound
+                  ? livePatientProv.evaluateDrugInteraction(
+                      currentProd,
+                      extraTreatments: resolvedArgs.extraTreatments,
+                    )
+                  : <String, dynamic>{'level': 'none', 'title': 'Aucune interaction détectée'};
+
+              final sameDciConflict = isMatchFound
+                  ? livePatientProv.findSameDciConflict(
+                      currentProd,
+                      extraTreatments: resolvedArgs.extraTreatments,
+                    )
+                  : null;
+
+          return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.86,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black26,
-                blurRadius: 30,
-                offset: Offset(0, -6),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(26),
+                topRight: Radius.circular(26),
               ),
-            ],
-          ),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(context).padding.bottom + 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Sheet Handle
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 20),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE4EAF3),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-
-              if (isMatchFound) ...[
-                // Match Found View
-                Text(
-                  productName.toString(),
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: _navy,
-                    letterSpacing: -0.2,
-                  ),
-                ),
-                const SizedBox(height: 14),
-
-                // Key-value specifications
-                ...[
-                  ['Composant (DCI)', product['dci']],
-                  ['Contre-indication', product['indication']],
-                  ['Classe', product['classes']],
-                  ["Mode & voie d'administration", product['mode_voie_administration']],
-                  ['Prise par rapport au repas', product['prise_repas']],
-                  ['Grossesse', product['grossesse']],
-                  ['Allaitement', product['allaitement']],
-                ].where((row) => row[1] != null && row[1].toString().trim().isNotEmpty).map((row) {
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          row[0]!.toUpperCase(),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF9CA3AF),
-                            letterSpacing: 0.5,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          row[1]!.toString(),
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF1F2937),
-                          ),
-                        ),
-                        const Divider(color: Color(0xFFF3F4F6), height: 12),
-                      ],
-                    ),
-                  );
-                }),
-
-                const SizedBox(height: 16),
-
-                // Close Button (Red Gradient)
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFEF4444),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      elevation: 3,
-                      shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.28),
-                    ),
-                    child: const Text(
-                      'Fermer',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Action Button: Ajouter / Sélectionner une dispensation
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      final args = ModalRoute.of(context)?.settings.arguments;
-                      final isSelection = args is Map && args['isSelectionMode'] == true;
-                      final productPayload = {
-                        'medicament_name': productName,
-                        'code_barre': product['code_barre'],
-                        'product': product,
-                      };
-
-                      Navigator.pop(ctx);
-                      if (isSelection) {
-                        Navigator.pop(context, productPayload);
-                      } else {
-                        Navigator.pushNamed(
-                          context,
-                          AppRoutes.ajouterDispensation,
-                          arguments: productPayload,
-                        );
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _green,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      elevation: 3,
-                      shadowColor: const Color(0xFF244082).withValues(alpha: 0.28),
-                    ),
-                    child: Text(
-                      (ModalRoute.of(context)?.settings.arguments is Map &&
-                              (ModalRoute.of(context)?.settings.arguments as Map)['isSelectionMode'] == true)
-                          ? 'Sélectionner ce médicament'
-                          : 'Ajouter une dispensation',
-                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                // No Match Found View
-                Center(
-                  child: Column(
-                    children: [
-                      Container(
-                        width: 64,
-                        height: 64,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFEF2F2),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: const Icon(LucideIcons.alertTriangle, color: Color(0xFFEF4444), size: 30),
-                      ),
-                      const SizedBox(height: 14),
-                      const Text(
-                        'Aucun produit trouvé',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFFDC2626)),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Réessayez avec une autre photo ou un meilleur éclairage.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13.5, color: Color(0xFF9CA3AF), height: 1.4),
-                      ),
-                      const SizedBox(height: 20),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            Navigator.pop(ctx);
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFEF4444),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                            elevation: 3,
-                            shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.28),
-                          ),
-                          child: const Text(
-                            'Réessayer',
-                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black26,
+                  blurRadius: 30,
+                  offset: Offset(0, -6),
                 ),
               ],
-            ],
-          ),
-        );
-      },
-    );
+            ),
+            padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.of(context).padding.bottom + 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Sheet Handle (toujours fixe en haut)
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE4EAF3),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
 
-    if (mounted) {
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+
+                  if (isLimitReached) ...[
+                    // Limit Reached View
+                    Center(
+                      child: Column(
+                        children: [
+                          Container(
+                            width: 64,
+                            height: 64,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: const Icon(
+                              LucideIcons.alertTriangle,
+                              color: Color(0xFFD97706),
+                              size: 30,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            (currentProd['matched_product_name'] ??
+                                    '⚠️ Limite de scans atteinte (3 max / jour)')
+                                .toString(),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFB45309),
+                            ),
+                          ),
+                          if (currentProd['classes'] != null &&
+                              currentProd['classes'].toString().trim().isNotEmpty &&
+                              currentProd['classes'].toString().trim() != '-') ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF2F2),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(color: const Color(0xFFFECACA)),
+                              ),
+                              child: Text(
+                                currentProd['classes'].toString(),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFDC2626),
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          Text(
+                            (currentProd['message'] ??
+                                    currentProd['dci'] ??
+                                    'Vous avez atteint votre limite de 3 scans par jour. Réessayez demain.')
+                                .toString(),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF1F2937),
+                              height: 1.4,
+                            ),
+                          ),
+                          if (currentProd['indication'] != null &&
+                              currentProd['indication'].toString().trim().isNotEmpty &&
+                              currentProd['indication'].toString().trim() != '-') ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              currentProd['indication'].toString(),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFF6B7280),
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                          if (currentProd['mode_voie_administration'] != null &&
+                              currentProd['mode_voie_administration'].toString().trim().isNotEmpty &&
+                              currentProd['mode_voie_administration'].toString().trim() != '-') ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              currentProd['mode_voie_administration'].toString(),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF4B5563),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 20),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton(
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEF4444),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                elevation: 3,
+                                shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.28),
+                              ),
+                              child: const Text(
+                                'Fermer',
+                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else if (isMatchFound) ...[
+                    // ─── TOP DRUG INTERACTION BANNER (VERT / ORANGÉ / ROUGE) ───
+                    _buildInteractionAlertBanner(interaction),
+
+                    if (sameDciConflict != null)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFD97706), width: 1.5),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF3C7),
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: const Icon(
+                                LucideIcons.triangleAlert,
+                                color: Color(0xFFB45309),
+                                size: 21,
+                              ),
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Alerte : plusieurs spécialités avec la même DCI',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFFB45309),
+                                      height: 1.25,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'DCI : ${sameDciConflict['dci']} — déjà présente dans votre traitement : ${(sameDciConflict['specialties'] as List).join(' • ')}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: const Color(0xFFB45309).withValues(alpha: 0.90),
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                    // Match Found Header with Edit Associations button
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            productName.toString(),
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: _navy,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Key-value specifications
+                    ...[
+                      ['Composant (DCI)', currentProd['dci']],
+                      if ((interaction['associationPrecaution'] ?? '').toString().trim().isNotEmpty)
+                        ['Association précaution (DCI)', interaction['associationPrecaution']],
+                      if ((interaction['associationDangereuse'] ?? '').toString().trim().isNotEmpty)
+                        ['Association dangereuse (DCI)', interaction['associationDangereuse']],
+                      [
+                        'Contre-indication',
+                        (currentProd['indication'] != null &&
+                                currentProd['indication'].toString().trim().isNotEmpty)
+                            ? currentProd['indication']
+                            : ((currentProd['rcp_base64'] ?? '').toString().trim().isNotEmpty
+                                ? '—'
+                                : null),
+                      ],
+                      ['Classe', currentProd['classes']],
+                      ["Mode & voie d'administration", currentProd['mode_voie_administration']],
+                      ['Prise par rapport au repas', currentProd['prise_repas']],
+                      ['Grossesse', currentProd['grossesse']],
+                      ['Allaitement', currentProd['allaitement']],
+                    ].where((row) => row[1] != null && row[1].toString().trim().isNotEmpty).map((row) {
+                      final isContreIndication = row[0] == 'Contre-indication';
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  row[0]!.toUpperCase(),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF9CA3AF),
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                                if (isContreIndication)
+                                  InkWell(
+                                    onTap: () => _openRcpPdf(currentProd, sheetCtx),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFF0FDF4),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: _green,
+                                          width: 1.2,
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            LucideIcons.fileText,
+                                            size: 13,
+                                            color: _greenDark,
+                                          ),
+                                          SizedBox(width: 4),
+                                          Text(
+                                            'RCP',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: _greenDark,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              row[1]!.toString(),
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF1F2937),
+                              ),
+                            ),
+                            const Divider(color: Color(0xFFF3F4F6), height: 12),
+                          ],
+                        ),
+                      );
+                    }),
+                  ] else ...[
+                    // No Match Found View
+                    Center(
+                      child: Column(
+                        children: [
+                          Container(
+                            width: 64,
+                            height: 64,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: const Icon(LucideIcons.alertTriangle, color: Color(0xFFEF4444), size: 30),
+                          ),
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Aucun produit trouvé',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFFDC2626)),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Le produit scanné ne correspond pas à un médicament',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 13.5, color: Color(0xFF9CA3AF), height: 1.4),
+                          ),
+                          const SizedBox(height: 20),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton(
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEF4444),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                elevation: 3,
+                                shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.28),
+                              ),
+                              child: const Text(
+                                'Réessayer',
+                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: (isDeclaring || isDeclared)
+                                  ? null
+                                  : () async {
+                                      setSheetState(() => isDeclaring = true);
+                                      final ok = await livePatientProv.declarerScan(
+                                        captureBase64: captureBase64,
+                                        codeBarre: currentProd?['code_barre']?.toString(),
+                                        typeScan: scanType ?? (isBarcodeScan ? 'qrcode' : 'photo'),
+                                        message: (currentProd?['message'] ??
+                                                currentProd?['error_message'] ??
+                                                'Aucun produit trouvé')
+                                            .toString(),
+                                        dateScan: scanTimestamp ?? DateTime.now(),
+                                      );
+                                      if (!sheetCtx.mounted) return;
+                                      setSheetState(() {
+                                        isDeclaring = false;
+                                        if (ok) isDeclared = true;
+                                      });
+                                      if (ok) {
+                                        AppToast.showSuccess(
+                                          'Déclaration envoyée à l\'administrateur',
+                                          sheetCtx,
+                                        );
+                                      } else {
+                                        AppToast.showError(
+                                          'Erreur lors de l\'envoi de la déclaration',
+                                          sheetCtx,
+                                        );
+                                      }
+                                    },
+                              icon: isDeclaring
+                                  ? const SizedBox(
+                                      width: 17,
+                                      height: 17,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : Icon(
+                                      isDeclared ? LucideIcons.checkCircle : LucideIcons.send,
+                                      size: 17,
+                                    ),
+                              label: Text(
+                                isDeclaring
+                                    ? 'Envoi en cours...'
+                                    : (isDeclared ? 'Déclaré' : 'Déclarer'),
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: isDeclared
+                                    ? const Color(0xFF10B981)
+                                    : const Color(0xFF244082),
+                                foregroundColor: Colors.white,
+                                disabledBackgroundColor: isDeclared
+                                    ? const Color(0xFF10B981).withValues(alpha: 0.85)
+                                    : const Color(0xFF244082).withValues(alpha: 0.65),
+                                disabledForegroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                elevation: 2,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          // Boutons fixes toujours visibles en bas même sur petit écran (Ajouter une dispensation puis Fermer)
+          if (!isLimitReached && isMatchFound) ...[
+            const SizedBox(height: 12),
+            const Divider(color: Color(0xFFF1F5F9), height: 1),
+            const SizedBox(height: 12),
+            if (!(() {
+              final u = context.read<AuthProvider>().currentUser;
+              final em = (u?.email ?? '').trim().toLowerCase();
+              final lg = (u?.login ?? '').trim().toLowerCase();
+              return em == 'test@gmail.com' || lg == 'test@gmail.com';
+            }())) ...[
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {
+                    final args = ModalRoute.of(context)?.settings.arguments;
+                    final isSelection = args is Map && args['isSelectionMode'] == true;
+                    final normalizedProd = <String, dynamic>{
+                      ...currentProd,
+                      if ((currentProd['produit'] ?? '').toString().trim().isEmpty)
+                        'produit': productName,
+                    };
+                    final productPayload = {
+                      'medicament_name': productName,
+                      'code_barre': normalizedProd['code_barre'] ?? normalizedProd['code'],
+                      'product': normalizedProd,
+                      if (!isSelection) 'lockMedicament': true,
+                      if (args is Map && args['patient'] != null)
+                        'patient': args['patient'],
+                      if (resolvedArgs.patientId != null)
+                        'patientId': resolvedArgs.patientId,
+                    };
+
+                    Navigator.pop(ctx);
+                    if (isSelection) {
+                      Navigator.pop(context, productPayload);
+                    } else {
+                      Navigator.pushNamed(
+                        context,
+                        AppRoutes.ajouterDispensation,
+                        arguments: productPayload,
+                      );
+                    }
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _green,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    elevation: 3,
+                    shadowColor: const Color(0xFF244082).withValues(alpha: 0.28),
+                  ),
+                  child: Text(
+                    (ModalRoute.of(context)?.settings.arguments is Map &&
+                            (ModalRoute.of(context)?.settings.arguments as Map)['isSelectionMode'] == true)
+                        ? 'Sélectionner ce médicament'
+                        : 'Ajouter une dispensation',
+                    style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFEF4444),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  elevation: 3,
+                  shadowColor: const Color(0xFFEF4444).withValues(alpha: 0.28),
+                ),
+                child: const Text(
+                  'Fermer',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+            },
+          );
+        },
+      ),
+    );
+    } finally {
+      _isResultSheetOpen = false;
+    }
+
+    if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
       await _restartCamera();
     }
   }
 
   void _onBottomNavTapped(int index) {
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushReplacementNamed(context, AppRoutes.homePatient);
+      Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePatient);
     } else if (index == 1) {
       Navigator.pushReplacementNamed(context, AppRoutes.actualites);
     } else if (index == 2) {
-      Navigator.pushReplacementNamed(context, AppRoutes.profile);
+      Navigator.pushReplacementNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -670,7 +1516,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
                 children: [
                   // Retour button
                   Align(
-                    alignment: Alignment.topLeft,
+                    alignment: AlignmentDirectional.topStart,
                     child: InkWell(
                       onTap: () => Navigator.pop(context),
                       borderRadius: BorderRadius.circular(30),
@@ -738,7 +1584,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
 
                   // Subtitle
                   const Text(
-                    'Identifiez vos médicaments instantanément',
+                    'Identifiez vos produits instantanément',
                     style: TextStyle(
                       color: Color(0xFF4B6A3A),
                       fontSize: 13,
@@ -835,7 +1681,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
                                             Text(
                                               _isPermissionPermanentlyDenied
                                                   ? 'L\'accès caméra est bloqué dans les paramètres. Veuillez l\'autoriser pour scanner vos produits.'
-                                                  : 'Veuillez accorder l\'accès à l\'appareil photo pour identifier vos médicaments instantanément.',
+                                                  : 'Veuillez accorder l\'accès à l\'appareil photo pour identifier vos produits instantanément.',
                                               style: const TextStyle(
                                                 color: Colors.white70,
                                                 fontSize: 12,
@@ -878,92 +1724,122 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
                                       ),
                                     )
                                   else
-                                    // Scanner view
-                                    MobileScanner(
-                                      controller: _scannerController,
-                                      fit: BoxFit.cover,
-                                      placeholderBuilder: (context) {
-                                        return const ColoredBox(
-                                          color: Color(0xFF0D1F3C),
-                                          child: Center(
-                                            child: CircularProgressIndicator(
-                                              color: _green,
-                                              strokeWidth: 2.5,
-                                            ),
+                                    // Scanner view with tap-to-focus
+                                    LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        return GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTapDown: (details) =>
+                                              _handleTapToFocus(details, constraints),
+                                          child: MobileScanner(
+                                            controller: _scannerController,
+                                            fit: BoxFit.cover,
+                                            placeholderBuilder: (context) {
+                                              return const ColoredBox(
+                                                color: Color(0xFF0D1F3C),
+                                                child: Center(
+                                                  child: CircularProgressIndicator(
+                                                    color: _green,
+                                                    strokeWidth: 2.5,
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                            errorBuilder: (context, error) {
+                                              return Center(
+                                                child: Padding(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                                                  child: Column(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Container(
+                                                        padding: const EdgeInsets.all(12),
+                                                        decoration: BoxDecoration(
+                                                          color: Colors.amber.withValues(alpha: 0.15),
+                                                          shape: BoxShape.circle,
+                                                        ),
+                                                        child: const Icon(
+                                                          LucideIcons.alertTriangle,
+                                                          color: Colors.amber,
+                                                          size: 32,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 12),
+                                                      const Text(
+                                                        'Impossible d\'activer la caméra',
+                                                        style: TextStyle(
+                                                          color: Colors.white,
+                                                          fontWeight: FontWeight.bold,
+                                                          fontSize: 15,
+                                                        ),
+                                                        textAlign: TextAlign.center,
+                                                      ),
+                                                      const SizedBox(height: 6),
+                                                      const Text(
+                                                        'Une erreur est survenue lors de l\'initialisation de la caméra.',
+                                                        style: TextStyle(
+                                                          color: Colors.white70,
+                                                          fontSize: 12,
+                                                          height: 1.3,
+                                                        ),
+                                                        textAlign: TextAlign.center,
+                                                      ),
+                                                      const SizedBox(height: 14),
+                                                      ElevatedButton.icon(
+                                                        onPressed: _restartCamera,
+                                                        icon: const Icon(LucideIcons.refreshCw, size: 16),
+                                                        label: const Text(
+                                                          'Réessayer',
+                                                          style: TextStyle(fontWeight: FontWeight.w600),
+                                                        ),
+                                                        style: ElevatedButton.styleFrom(
+                                                          backgroundColor: _green,
+                                                          foregroundColor: Colors.white,
+                                                          padding: const EdgeInsets.symmetric(
+                                                            horizontal: 16,
+                                                            vertical: 9,
+                                                          ),
+                                                          shape: RoundedRectangleBorder(
+                                                            borderRadius: BorderRadius.circular(10),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                            onDetect: (capture) {
+                                              if (_isResultSheetOpen || _isProcessing) return;
+                                              _lastFrameBytes = capture.image;
+                                              final barcodes = capture.barcodes;
+                                              if (barcodes.isEmpty) return;
+
+                                              final barcode = barcodes.first;
+                                              final code = (barcode.rawValue ?? '').trim();
+                                              if (!_isPlausibleBarcode(barcode, code)) {
+                                                return;
+                                              }
+
+                                              // Exiger 2 détections identiques rapprochées (< 1.2s) pour éliminer les détections fantômes sur 1 frame
+                                              final now = DateTime.now();
+                                              if (_pendingBarcodeCandidate == code &&
+                                                  _pendingBarcodeAt != null &&
+                                                  now.difference(_pendingBarcodeAt!).inMilliseconds <= 1200) {
+                                                _pendingBarcodeHits++;
+                                              } else {
+                                                _pendingBarcodeCandidate = code;
+                                                _pendingBarcodeAt = now;
+                                                _pendingBarcodeHits = 1;
+                                              }
+
+                                              if (_pendingBarcodeHits >= 2) {
+                                                _resetBarcodeCandidate();
+                                                _handleBarcodeDetected(code);
+                                              }
+                                            },
                                           ),
                                         );
-                                      },
-                                      errorBuilder: (context, error) {
-                                        return Center(
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Container(
-                                                  padding: const EdgeInsets.all(12),
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.amber.withValues(alpha: 0.15),
-                                                    shape: BoxShape.circle,
-                                                  ),
-                                                  child: const Icon(
-                                                    LucideIcons.alertTriangle,
-                                                    color: Colors.amber,
-                                                    size: 32,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 12),
-                                                const Text(
-                                                  'Impossible d\'activer la caméra',
-                                                  style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontWeight: FontWeight.bold,
-                                                    fontSize: 15,
-                                                  ),
-                                                  textAlign: TextAlign.center,
-                                                ),
-                                                const SizedBox(height: 6),
-                                                const Text(
-                                                  'Une erreur est survenue lors de l\'initialisation de la caméra.',
-                                                  style: TextStyle(
-                                                    color: Colors.white70,
-                                                    fontSize: 12,
-                                                    height: 1.3,
-                                                  ),
-                                                  textAlign: TextAlign.center,
-                                                ),
-                                                const SizedBox(height: 14),
-                                                ElevatedButton.icon(
-                                                  onPressed: _restartCamera,
-                                                  icon: const Icon(LucideIcons.refreshCw, size: 16),
-                                                  label: const Text(
-                                                    'Réessayer',
-                                                    style: TextStyle(fontWeight: FontWeight.w600),
-                                                  ),
-                                                  style: ElevatedButton.styleFrom(
-                                                    backgroundColor: _green,
-                                                    foregroundColor: Colors.white,
-                                                    padding: const EdgeInsets.symmetric(
-                                                      horizontal: 16,
-                                                      vertical: 9,
-                                                    ),
-                                                    shape: RoundedRectangleBorder(
-                                                      borderRadius: BorderRadius.circular(10),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                      onDetect: (capture) {
-                                        _lastFrameBytes = capture.image;
-                                        final barcodes = capture.barcodes;
-                                        if (barcodes.isNotEmpty && barcodes.first.rawValue != null) {
-                                          final code = barcodes.first.rawValue!.trim();
-                                          _handleBarcodeDetected(code);
-                                        }
                                       },
                                     ),
 
@@ -1076,6 +1952,42 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
                                         ],
                                       ),
                                     ),
+
+                                    if (_focusPointOffset != null && !_isProcessing)
+                                      Positioned(
+                                        left: _focusPointOffset!.dx - 28,
+                                        top: _focusPointOffset!.dy - 28,
+                                        child: IgnorePointer(
+                                          child: TweenAnimationBuilder<double>(
+                                            key: ValueKey(_focusAnimKey),
+                                            tween: Tween(begin: 1.3, end: 1.0),
+                                            duration: const Duration(milliseconds: 220),
+                                            curve: Curves.easeOutBack,
+                                            builder: (context, scale, child) {
+                                              return Transform.scale(scale: scale, child: child);
+                                            },
+                                            child: Container(
+                                              width: 56,
+                                              height: 56,
+                                              decoration: BoxDecoration(
+                                                borderRadius: BorderRadius.circular(14),
+                                                border: Border.all(color: _green, width: 2.2),
+                                                color: _green.withValues(alpha: 0.12),
+                                              ),
+                                              child: Center(
+                                                child: Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  decoration: const BoxDecoration(
+                                                    color: _green,
+                                                    shape: BoxShape.circle,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                   ],
 
                                   // Processing Overlay on top of camera

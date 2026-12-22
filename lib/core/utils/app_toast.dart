@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../localization/app_translations.dart';
 
 class AppToast {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -174,7 +175,7 @@ class _TopToastWidgetState extends State<_TopToastWidget>
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        widget.message,
+                        AppTranslations.tr(widget.message),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 14,

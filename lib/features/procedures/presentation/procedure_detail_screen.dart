@@ -1,5 +1,8 @@
+import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -40,12 +43,36 @@ class _ProcedureDetailScreenState extends State<ProcedureDetailScreen> {
     final viewerUrl = 'https://docs.google.com/gview?embedded=true&url=${Uri.encodeComponent(docUrl)}';
 
     try {
-      WebViewPlatform.instance ??= AndroidWebViewPlatform();
+      if (!kIsWeb && Platform.isAndroid) {
+        WebViewPlatform.instance ??= AndroidWebViewPlatform();
+      }
       final controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colors.white)
         ..setNavigationDelegate(
           NavigationDelegate(
+            onNavigationRequest: (NavigationRequest request) {
+              final uri = Uri.tryParse(request.url);
+              if (uri == null) return NavigationDecision.prevent;
+              if (request.url == 'about:blank') {
+                return NavigationDecision.navigate;
+              }
+              const allowedHosts = {
+                'docs.google.com',
+                'drive.google.com',
+                'docs.googleusercontent.com',
+                'www.apothicare.tn',
+                'apothicare.tn',
+              };
+              if (uri.scheme == 'https') {
+                if (!request.isMainFrame ||
+                    allowedHosts.contains(uri.host.toLowerCase())) {
+                  return NavigationDecision.navigate;
+                }
+                launchUrl(uri, mode: LaunchMode.externalApplication);
+              }
+              return NavigationDecision.prevent;
+            },
             onPageFinished: (_) {
               if (mounted) setState(() => _isLoadingDoc = false);
             },
@@ -132,7 +159,7 @@ class _ProcedureDetailScreenState extends State<ProcedureDetailScreen> {
                       children: [
                         // Back Button
                         Align(
-                          alignment: Alignment.centerLeft,
+                          alignment: AlignmentDirectional.centerStart,
                           child: InkWell(
                             onTap: () => Navigator.pop(context),
                             borderRadius: BorderRadius.circular(30),

@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -6,9 +7,11 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/garde_provider.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/calendar_sync_service.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
 
@@ -28,7 +31,12 @@ class ScreenCalendrierDeGardePharmacien extends StatefulWidget {
 class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGardePharmacien> {
   DateTime _currentDate = DateTime.now();
   List<dynamic> _gardesData = [];
+  Map<String, String> _ferieNames = {};
   bool _isLoading = true;
+  bool _isSyncingCalendar = false;
+  CalendarSyncResult? _lastSyncResult;
+  List<String> _availableYears = ['2024', '2025', '2026', '2027'];
+  String _selectedYear = '2026';
 
   static const List<String> _monthNames = [
     'JANVIER',
@@ -51,35 +59,142 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadGardes();
+    _currentDate = DateTime.now();
+    _selectedYear = _currentDate.year.toString();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _fetchAvailableYears();
+      _loadGardes(targetYear: _selectedYear);
     });
   }
 
-  Future<void> _loadGardes() async {
+  Future<void> _fetchAvailableYears() async {
+    try {
+      final currentYearStr = DateTime.now().year.toString();
+      final response = await ApiClient().post('annee/allAnnee', useCache: true);
+      if (response.data is List && (response.data as List).isNotEmpty) {
+        final list = (response.data as List).whereType<Map>().toList();
+        final years = <String>[];
+        for (final item in list) {
+          final y = item['annee']?.toString();
+          if (y != null && y.isNotEmpty && !years.contains(y)) {
+            years.add(y);
+          }
+        }
+        if (!years.contains(currentYearStr)) {
+          years.add(currentYearStr);
+        }
+        years.sort();
+        if (mounted) {
+          setState(() {
+            _availableYears = years.isNotEmpty ? years : ['2024', '2025', '2026', '2027'];
+            _currentDate = DateTime.now();
+            _selectedYear = _currentDate.year.toString();
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadGardes({String? targetYear}) async {
+    final year = targetYear ?? _selectedYear;
     final auth = context.read<AuthProvider>();
     final user = auth.currentUser;
     final gardeProvider = context.read<GardeProvider>();
 
-    final annee = _currentDate.year.toString();
-    final numCnopt = user?.numCnopt ?? user?.id;
+    setState(() => _isLoading = true);
+
+    final rawCnopt = user?.numCnopt?.trim();
+    final numCnopt = (rawCnopt != null && rawCnopt.isNotEmpty) ? rawCnopt : (user?.idGarde ?? user?.id);
 
     if (numCnopt != null) {
-      final data = await gardeProvider.fetchGardesByCnopt(
-        annee: annee,
-        numCnopt: numCnopt,
-      );
+      final results = await Future.wait([
+        gardeProvider.fetchGardesByCnopt(annee: year, numCnopt: numCnopt),
+        _fetchFerieNames(year),
+      ]);
+      final data = results[0] as List<dynamic>;
+      final feries = results[1] as Map<String, String>;
       if (mounted) {
         setState(() {
           _gardesData = data;
+          _ferieNames = feries;
           _isLoading = false;
         });
+        _autoSyncToGoogleCalendar(year: year, data: data, feries: feries);
       }
     } else {
       if (mounted) {
         setState(() => _isLoading = false);
       }
     }
+  }
+
+  Future<void> _autoSyncToGoogleCalendar({
+    required String year,
+    required List<dynamic> data,
+    required Map<String, String> feries,
+    bool showFeedback = false,
+  }) async {
+    if (data.isEmpty || _isSyncingCalendar) return;
+    final user = context.read<AuthProvider>().currentUser;
+    if (mounted) {
+      setState(() => _isSyncingCalendar = true);
+    }
+    final res = await CalendarSyncService.syncGardesList(
+      gardesData: data,
+      ferieNames: feries,
+      year: year,
+      user: user,
+    );
+    if (mounted) {
+      setState(() {
+        _isSyncingCalendar = false;
+        _lastSyncResult = res;
+      });
+      if (showFeedback) {
+        if (res.success && res.syncedCount > 0) {
+          AppToast.showSuccess(
+            '${res.syncedCount} garde(s) synchronisée(s) avec Google Calendar !',
+            context,
+          );
+        } else if (res.reason == 'permission_denied') {
+          AppToast.showError(
+            'Veuillez autoriser l\'accès au calendrier pour la synchronisation automatique.',
+            context,
+          );
+        }
+      }
+    }
+  }
+
+  /// Récupère les noms des jours fériés (POST jour/allJour) indexés par date yyyy-MM-dd
+  Future<Map<String, String>> _fetchFerieNames(String year) async {
+    final map = <String, String>{};
+    try {
+      final response = await ApiClient().post('jour/allJour', data: {'annee': year}, useCache: true);
+      final raw = response.data;
+      final list = raw is List ? raw : (raw is Map && raw['result'] is List ? raw['result'] as List : const []);
+      for (final j in list) {
+        if (j is! Map) continue;
+        final date = (j['date'] ?? j['date_debut'] ?? '').toString().split('T').first.split(' ').first;
+        final nom = (j['nom'] ?? j['nom_jour'] ?? j['designation'] ?? j['libelle'] ?? '').toString().trim();
+        if (date.isNotEmpty && nom.isNotEmpty) map[date] = nom;
+      }
+    } catch (_) {}
+    return map;
+  }
+
+  /// Nom du jour férié : champ direct de la garde, sinon correspondance par date
+  String _getFerieName(dynamic item) {
+    for (final key in ['nom_jour', 'nom_ferie', 'jour_nom', 'designation', 'libelle', 'titre', 'nom']) {
+      final v = item[key]?.toString().trim();
+      if (v != null && v.isNotEmpty && v.toLowerCase() != 'null') return v;
+    }
+    try {
+      final d = DateFormat('yyyy-MM-dd').format(DateTime.parse(item['date_debut'].toString()));
+      final n = _ferieNames[d];
+      if (n != null && n.isNotEmpty) return n;
+    } catch (_) {}
+    return 'Jour Férié';
   }
 
   Future<void> _handleDownloadPdf() async {
@@ -124,15 +239,45 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
   }
 
   void _onPrevMonth() {
+    final newDate = DateTime(_currentDate.year, _currentDate.month - 1, 1);
+    final newYear = newDate.year.toString();
+    final yearChanged = newYear != _selectedYear;
+
     setState(() {
-      _currentDate = DateTime(_currentDate.year, _currentDate.month - 1, 1);
+      _currentDate = newDate;
+      if (yearChanged) {
+        _selectedYear = newYear;
+        if (!_availableYears.contains(newYear)) {
+          _availableYears.add(newYear);
+          _availableYears.sort();
+        }
+      }
     });
+
+    if (yearChanged) {
+      _loadGardes(targetYear: newYear);
+    }
   }
 
   void _onNextMonth() {
+    final newDate = DateTime(_currentDate.year, _currentDate.month + 1, 1);
+    final newYear = newDate.year.toString();
+    final yearChanged = newYear != _selectedYear;
+
     setState(() {
-      _currentDate = DateTime(_currentDate.year, _currentDate.month + 1, 1);
+      _currentDate = newDate;
+      if (yearChanged) {
+        _selectedYear = newYear;
+        if (!_availableYears.contains(newYear)) {
+          _availableYears.add(newYear);
+          _availableYears.sort();
+        }
+      }
     });
+
+    if (yearChanged) {
+      _loadGardes(targetYear: newYear);
+    }
   }
 
   int _getDaysInMonth(int year, int month) {
@@ -205,12 +350,13 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
   }
 
   void _onBottomNavTapped(int index) {
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushNamedAndRemoveUntil(context, AppRoutes.homePharmacien, (r) => false);
+      Navigator.pushNamedAndRemoveUntil(context, user?.homeRoute ?? AppRoutes.homePharmacien, (r) => false);
     } else if (index == 1) {
-      Navigator.pushNamed(context, AppRoutes.actualites);
+      Navigator.pushNamed(context, AppRoutes.rechercheGarde);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -249,6 +395,36 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
     );
   }
 
+  Widget _buildTopButton({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: [
+            BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 12, offset: const Offset(0, 4)),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 16),
+            const SizedBox(width: 8),
+            Text(label, style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final year = _currentDate.year;
@@ -258,7 +434,6 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
     final gardesMap = _getGardesMap();
     final currentMonthGardes = _getCurrentMonthGardes();
     final now = DateTime.now();
-
     return Scaffold(
       backgroundColor: _kBgColor,
       body: SafeArea(
@@ -269,9 +444,9 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
             children: [
               // ─── TOP BAR AVEC BOUTON RETOUR ───
               Padding(
-                padding: const EdgeInsets.only(left: 16, top: 12, bottom: 8),
+                padding: const EdgeInsetsDirectional.only(start: 16, top: 12, bottom: 8),
                 child: Align(
-                  alignment: Alignment.centerLeft,
+                  alignment: AlignmentDirectional.centerStart,
                   child: InkWell(
                     onTap: () => Navigator.pop(context),
                     borderRadius: BorderRadius.circular(30),
@@ -314,39 +489,29 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                 child: Column(
                   children: [
-                    // Bouton rouge Imprimer tableau de garde (identique React .cg-btn-print)
-                    InkWell(
-                      onTap: _handleDownloadPdf,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                        decoration: BoxDecoration(
+                    // Boutons : Tableau annuel + Imprimer
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        _buildTopButton(
+                          icon: LucideIcons.table2,
+                          label: 'Tableau annuel',
+                          color: _kGreen,
+                          onTap: () => Navigator.pushNamed(
+                            context,
+                            AppRoutes.tableauGardeAnnuel,
+                            arguments: _currentDate.year.toString(),
+                          ),
+                        ),
+                        _buildTopButton(
+                          icon: LucideIcons.printer,
+                          label: 'Imprimer',
                           color: const Color(0xFFEF4444),
-                          borderRadius: BorderRadius.circular(12),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFFEF4444).withValues(alpha: 0.35),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
+                          onTap: _handleDownloadPdf,
                         ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(LucideIcons.printer, color: Colors.white, size: 16),
-                            SizedBox(width: 8),
-                            Text(
-                              'Imprimer tableau de garde',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      ],
                     )
                         .animate()
                         .fadeIn(duration: 350.ms)
@@ -367,6 +532,80 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                         .animate()
                         .fadeIn(duration: 350.ms, delay: 50.ms)
                         .slideY(begin: 0.1, end: 0),
+
+                    // Badge de synchronisation automatique Google Calendar
+                    if (_gardesData.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      InkWell(
+                        onTap: () async {
+                          await _autoSyncToGoogleCalendar(
+                            year: _selectedYear,
+                            data: _gardesData,
+                            feries: _ferieNames,
+                            showFeedback: true,
+                          );
+                          await CalendarSyncService.openNativeCalendarAtDate(_currentDate);
+                        },
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: (_lastSyncResult?.success == true && (_lastSyncResult?.syncedCount ?? 0) > 0)
+                                  ? const Color(0xFF86EFAC)
+                                  : const Color(0xFFE2E8F0),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.03),
+                                blurRadius: 6,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_isSyncingCalendar)
+                                const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: _kGreen,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  (_lastSyncResult?.success == true && (_lastSyncResult?.syncedCount ?? 0) > 0)
+                                      ? LucideIcons.calendarCheck
+                                      : LucideIcons.refreshCw,
+                                  size: 13.5,
+                                  color: _kGreen,
+                                ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  _isSyncingCalendar
+                                      ? 'Synchronisation Google Calendar...'
+                                      : (_lastSyncResult?.success == true && (_lastSyncResult?.syncedCount ?? 0) > 0)
+                                          ? 'Synchronisé avec Google Calendar (${_lastSyncResult!.syncedCount})'
+                                          : 'Synchroniser avec Google Calendar',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: _kNavy,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+
                   ],
                 ),
               ),
@@ -506,6 +745,9 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                           if (isFerie) {
                             bgColor = _kOrange;
                             textColor = Colors.white;
+                            if (isToday) {
+                              border = Border.all(color: _kNavy, width: 2.0);
+                            }
                             shadows = [
                               BoxShadow(
                                 color: const Color(0xFFDB712A).withValues(alpha: 0.4),
@@ -516,6 +758,9 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                           } else if (isGarde) {
                             bgColor = _kGreen;
                             textColor = Colors.white;
+                            if (isToday) {
+                              border = Border.all(color: _kNavy, width: 2.0);
+                            }
                             shadows = [
                               BoxShadow(
                                 color: const Color(0xFF71A246).withValues(alpha: 0.4),
@@ -526,7 +771,7 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                           } else if (isToday) {
                             bgColor = const Color(0xFFE0EFD6);
                             textColor = _kGreen;
-                            border = Border.all(color: const Color(0xFFC3E2AF), width: 1.0);
+                            border = Border.all(color: _kGreen, width: 1.8);
                           }
 
                           return Center(
@@ -614,7 +859,7 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        isFerie ? 'Jour Férié' : 'Gardes',
+                                        isFerie ? _getFerieName(item) : 'Gardes',
                                         style: const TextStyle(
                                           fontSize: 14.5,
                                           fontWeight: FontWeight.w700,
@@ -623,7 +868,7 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        dateDisplay,
+                                        isFerie ? 'Jour férié · $dateDisplay' : dateDisplay,
                                         style: const TextStyle(
                                           fontSize: 13,
                                           color: Color(0xFF6B7280),
@@ -669,6 +914,6 @@ class _ScreenCalendrierDeGardePharmacienState extends State<ScreenCalendrierDeGa
   }
 }
 
-// Alias de classe pour correspondre exactement à la demande
+// Alias de classe pour compatibilité
 typedef ScreenClandrierDeGardePharmacien = ScreenCalendrierDeGardePharmacien;
 typedef CalendarGardesScreen = ScreenCalendrierDeGardePharmacien;

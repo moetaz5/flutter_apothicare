@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import '../constants/app_constants.dart';
+import '../services/notification_service.dart';
 import '../storage/storage_service.dart';
 import 'package:flutter/foundation.dart';
 import '../routes/app_routes.dart';
@@ -31,31 +32,38 @@ class ApiClient {
     // 1. Ignore public auth endpoints
     final path = response.requestOptions.path;
     final isPublicAuth = path.contains('user/login') ||
+        path.contains('user/googleLogin') ||
         path.contains('user/addInscription') ||
         path.contains('user/sendMail') ||
         path.contains('sendMail/') ||
         path.contains('user/checkCode') ||
         path.contains('user/resetPassword') ||
-        path.contains('user/logout');
+        path.contains('user/logout') ||
+        path.contains('user/deleteUser') ||
+        path.contains('user/etatUpdated') ||
+        path.contains('root/patientActivation');
     if (isPublicAuth) return false;
 
     // 2. Only trigger if currently authenticated with an active token
     final token = StorageService.getToken();
     if (token == null || token.isEmpty) return false;
 
-    // 3. HTTP status codes
+    // 3. HTTP status codes & Payload inspection
     final status = response.statusCode;
-    if (status == 401 || status == 403 || status == 419 || status == 498) {
+    final data = response.data;
+
+    if (data is Map && (data['logout'] == true || data['auth'] == false)) {
+      return true;
+    }
+
+    if (status == 401 || status == 419 || status == 498) {
       return true;
     }
 
     // 4. Payload inspection
-    final data = response.data;
     if (data is Map) {
-      if (data['auth'] == false) return true;
-
       final bodyStatus = data['status'] ?? data['statusCode'];
-      if (bodyStatus == 401 || bodyStatus == 403 || bodyStatus == '401' || bodyStatus == '403') {
+      if (bodyStatus == 401 || bodyStatus == '401') {
         return true;
       }
 
@@ -63,10 +71,12 @@ class ApiClient {
       if (msg.isNotEmpty) {
         if (msg == 'unauthorized' ||
             msg == 'jwt expired' ||
+            msg.contains('token is required') ||
             msg.contains('token expired') ||
             msg.contains('token expiré') ||
             msg.contains('token invalide') ||
             msg.contains('invalid token') ||
+            msg.contains('invalid application token') ||
             msg.contains('jwt malformed') ||
             msg.contains('no token provided') ||
             msg.contains('session expirée') ||
@@ -82,9 +92,11 @@ class ApiClient {
       final str = data.toLowerCase();
       if (str.contains('unauthorized') ||
           str.contains('jwt expired') ||
+          str.contains('token is required') ||
           str.contains('token expired') ||
           str.contains('token expiré') ||
           str.contains('token invalide') ||
+          str.contains('invalid token') ||
           str.contains('session expirée') ||
           str.contains('session expired') ||
           str.contains('connecté depuis un autre appareil') ||
@@ -108,8 +120,10 @@ class ApiClient {
     // 1. Clear memory caches
     ApiClient().clearCache();
 
-    // 2. Clear stored credentials and token immediately
+    // 2. Clear stored credentials, pending notifications, and token immediately
     StorageService.clearAll();
+    NotificationService.clearPendingNavigation();
+    NotificationService.cancelAll();
 
     // 3. Trigger provider local state cleanup via callback
     try {
@@ -179,14 +193,13 @@ class ApiClient {
       ),
     );
 
-    // Fast HTTP client adapter with connection reuse & SSL bypass for Android emulator
+    // Fast HTTP client adapter with connection reuse
     final adapter = IOHttpClientAdapter(
       createHttpClient: () {
         final client = HttpClient();
         client.connectionTimeout = const Duration(seconds: 8);
         client.idleTimeout = const Duration(seconds: 15);
         client.maxConnectionsPerHost = 20;
-        client.badCertificateCallback = (cert, host, port) => true;
         return client;
       },
     );
@@ -202,6 +215,7 @@ class ApiClient {
           }
 
           final isPublicAuth = options.path.contains('user/login') ||
+              options.path.contains('user/googleLogin') ||
               options.path.contains('user/addInscription') ||
               options.path.contains('user/sendMail') ||
               options.path.contains('sendMail/');
@@ -295,7 +309,11 @@ class ApiClient {
     Duration? cacheDuration,
     Duration timeout = const Duration(seconds: 10),
   }) async {
-    final cacheKey = 'POST:$path:${data?.toString()}:${queryParameters?.toString()}';
+    final headersMap = options?.headers;
+    final headersPart = headersMap != null
+        ? headersMap.entries.map((e) => '${e.key}=${e.value}').join(';')
+        : '';
+    final cacheKey = 'POST:$path:${data?.toString()}:${queryParameters?.toString()}:$headersPart';
     if (forceRefresh) {
       _cache.remove(cacheKey);
     } else if (forceRefresh == false && useCache && _cache.containsKey(cacheKey) && _cache[cacheKey]!.isValid) {

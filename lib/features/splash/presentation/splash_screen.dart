@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -8,12 +9,20 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/actualite_provider.dart';
 import '../../../core/providers/admin_provider.dart';
 import '../../../core/providers/auth_provider.dart';
+import '../../../core/providers/garde_provider.dart';
+import '../../../core/providers/traitement_provider.dart';
+import '../../../core/routes/app_routes.dart';
 import '../../../core/services/notification_service.dart';
+import '../../calls/models/call_model.dart';
+import '../../calls/providers/call_provider.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../core/utils/app_toast.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../admin/presentation/home_admin_screen.dart';
+import '../../admin/presentation/home_regional_screen.dart';
 import '../../auth/presentation/sign_in_screen.dart';
+import '../../gardes/presentation/widgets/custom_map_marker.dart';
+import '../../home_jeune/presentation/home_jeune_screen.dart';
 import '../../home_patient/presentation/home_patient_screen.dart';
 import '../../home_pharmacien/presentation/home_pharmacien_screen.dart';
 
@@ -28,6 +37,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   late AnimationController _pulseController;
   double _loadingProgress = 0.0;
   Timer? _progressTimer;
+  Timer? _watchdogTimer;
+  bool _hasNavigated = false;
 
   @override
   void initState() {
@@ -38,6 +49,15 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     )..repeat(reverse: true);
 
     _startAppInitialization();
+    _watchdogTimer = Timer(const Duration(seconds: 10), () {
+      if (!mounted || _hasNavigated) return;
+      if (CallFeatureConfig.useLiveKit &&
+          (CallProvider.instance.isInCall ||
+              CallProvider.instance.isAcceptingCall)) {
+        return;
+      }
+      _navigateNext();
+    });
   }
 
   void _startAppInitialization() async {
@@ -48,9 +68,32 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     await Future.delayed(const Duration(milliseconds: 250));
     if (!mounted) return;
 
-    // 2. Notification Permission (shown first)
+    // Si l'app a été ouverte pour répondre à un appel entrant (app fermée / tel verrouillé),
+    // hydrater la session puis rester sur l'écran d'appel sans naviguer vers le menu.
+    if (CallFeatureConfig.useLiveKit) {
+      final lkCall = CallProvider.instance;
+      final launchedForCall = lkCall.isInCall ||
+          lkCall.isAcceptingCall ||
+          await lkCall.hasPendingAcceptedCallKitCall();
+      if (launchedForCall) {
+        if (!mounted) return;
+        try {
+          await context.read<AuthProvider>().ensureSessionHydrated();
+        } catch (_) {}
+        if (!lkCall.isInCall && !lkCall.isAcceptingCall) {
+          unawaited(lkCall.checkPendingIncomingOrAcceptedCall());
+        }
+        await _waitUntilCallEnds();
+        if (!mounted) return;
+        _navigateNext();
+        return;
+      }
+    }
+
+    // 2. Notification Permission (shown first, bounded timeout for automated iOS review)
     try {
-      await NotificationService.requestPermissions();
+      await NotificationService.requestPermissions()
+          .timeout(const Duration(seconds: 5), onTimeout: () => false);
     } catch (_) {}
 
     if (!mounted) return;
@@ -64,9 +107,11 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     try {
       final hasAsked = StorageService.getBool('initial_location_permission_requested') ?? false;
       if (!hasAsked) {
-        final perm = await Geolocator.checkPermission();
+        final perm = await Geolocator.checkPermission()
+            .timeout(const Duration(seconds: 4), onTimeout: () => LocationPermission.denied);
         if (perm == LocationPermission.denied) {
-          await Geolocator.requestPermission();
+          await Geolocator.requestPermission()
+              .timeout(const Duration(seconds: 5), onTimeout: () => LocationPermission.denied);
         }
         await StorageService.setBool('initial_location_permission_requested', true);
       }
@@ -76,23 +121,71 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     // 4. Background preload tasks
     try {
+      CustomMapMarkerHelper.initMarkers();
+      context.read<GardeProvider>().fetchGardes();
+
       final auth = context.read<AuthProvider>();
       if (auth.isAuthenticated) {
         auth.fetchUnreadNotifications();
         final user = auth.currentUser;
-        if (user?.isAdmin == true || user?.idRole == 1) {
+        if (user?.isAdmin == true || user?.idRole == 1 || user?.isRegional == true || user?.idRole == 4) {
           context.read<AdminProvider>().fetchUsers();
           context.read<AdminProvider>().fetchAnnees();
         }
         context.read<ActualiteProvider>().fetchActualites();
+        if (user?.isPatient == true ||
+            user?.idRole == 3 ||
+            user?.isAdmin == true ||
+            user?.idRole == 1) {
+          context.read<TraitementProvider>().fetchTraitements(
+                patientId: user?.id,
+                idRole: user?.idRole,
+              );
+        }
       }
     } catch (_) {}
 
-    // 5. Complete progress to 100% and navigate
+    // 5. Ensure persisted session/token finished hydrating before routing
+    try {
+      await context.read<AuthProvider>().ensureSessionHydrated();
+    } catch (_) {}
+
+    // 6. Complete progress to 100% and navigate
     if (!mounted) return;
     await _animateProgress(_loadingProgress, 1.0, const Duration(milliseconds: 300));
     if (!mounted) return;
+    if (CallFeatureConfig.useLiveKit &&
+        (CallProvider.instance.isInCall ||
+            CallProvider.instance.isAcceptingCall ||
+            await CallProvider.instance.hasPendingAcceptedCallKitCall())) {
+      await _waitUntilCallEnds();
+      if (!mounted) return;
+    }
     _navigateNext();
+  }
+
+  Future<void> _waitUntilCallEnds() async {
+    final lkCall = CallProvider.instance;
+    if (!lkCall.isInCall &&
+        !lkCall.isAcceptingCall &&
+        !(await lkCall.hasPendingAcceptedCallKitCall())) {
+      return;
+    }
+    final completer = Completer<void>();
+    void listener() {
+      if (!lkCall.isInCall && !lkCall.isAcceptingCall && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+
+    lkCall.addListener(listener);
+    listener();
+    try {
+      await completer.future.timeout(const Duration(hours: 4), onTimeout: () {});
+    } finally {
+      lkCall.removeListener(listener);
+    }
+    await Future.delayed(const Duration(milliseconds: 250));
   }
 
   Future<void> _animateProgress(double from, double to, Duration duration) async {
@@ -110,29 +203,38 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   }
 
   void _navigateNext() {
-    if (!mounted) return;
+    if (!mounted || _hasNavigated) return;
+    _hasNavigated = true;
+    _watchdogTimer?.cancel();
     final auth = context.read<AuthProvider>();
     final user = auth.currentUser ?? StorageService.getUser();
 
     Widget nextScreen;
+    String nextRouteName;
     final int roleId = user?.idRole ?? 0;
     if (!auth.isAuthenticated || user == null) {
       nextScreen = const SignInScreen();
+      nextRouteName = AppRoutes.signIn;
     } else if (user.isAdmin == true || roleId == 1) {
       nextScreen = const HomeAdminScreen();
+      nextRouteName = AppRoutes.homeAdmin;
+    } else if (user.isRegional == true || roleId == 4) {
+      nextScreen = const HomeRegionalScreen();
+      nextRouteName = AppRoutes.homeRegional;
     } else if (user.isPatient == true || roleId == 3) {
       nextScreen = const HomePatientScreen();
-    } else if (user.isPharmacien == true ||
-        user.isJeunePharmacie == true ||
-        roleId == 2 ||
-        roleId == 4 ||
-        roleId == 7 ||
-        roleId == 8) {
+      nextRouteName = AppRoutes.homePatient;
+    } else if (user.isJeunePharmacie == true || roleId == 7 || roleId == 8) {
+      nextScreen = const HomeJeuneScreen();
+      nextRouteName = AppRoutes.homeJeune;
+    } else if (user.isPharmacien == true || roleId == 2) {
       nextScreen = const HomePharmacienScreen();
+      nextRouteName = AppRoutes.homePharmacien;
     } else {
       // Unauthorized role
       StorageService.clearAll();
       nextScreen = const SignInScreen();
+      nextRouteName = AppRoutes.signIn;
       Future.microtask(() {
         AppToast.showError("Vous n'avez pas l'accès pour utiliser cette application.");
       });
@@ -140,20 +242,30 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
-        transitionDuration: const Duration(milliseconds: 700),
+        settings: RouteSettings(name: nextRouteName),
+        transitionDuration: const Duration(milliseconds: 300),
         pageBuilder: (_, __, ___) => nextScreen,
         transitionsBuilder: (_, animation, __, child) {
           return FadeTransition(
-            opacity: CurvedAnimation(parent: animation, curve: Curves.easeInOutCubic),
+            opacity: animation.drive(CurveTween(curve: Curves.easeInOutCubic)),
             child: child,
           );
         },
       ),
     );
+
+    if (nextRouteName == AppRoutes.signIn) {
+      NotificationService.clearPendingNavigation();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        NotificationService.consumePendingLaunchNavigation();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _watchdogTimer?.cancel();
     _progressTimer?.cancel();
     _pulseController.dispose();
     super.dispose();

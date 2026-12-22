@@ -1,5 +1,6 @@
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import '../../core/constants/app_colors.dart';
 
 /// Un composant de chargement unifié, moderne et optimisé pour toutes les pages d'Apothicare.

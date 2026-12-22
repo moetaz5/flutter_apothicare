@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/providers/auth_provider.dart';
@@ -52,11 +53,13 @@ Future<void> showAppLogoutDialog(BuildContext context) {
             ),
             const SizedBox(width: 10),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 Navigator.pop(ctx);
                 final authProvider = context.read<AuthProvider>();
-                Navigator.pushNamedAndRemoveUntil(context, AppRoutes.signIn, (route) => false);
-                unawaited(authProvider.logout());
+                await authProvider.logout();
+                if (context.mounted) {
+                  Navigator.pushNamedAndRemoveUntil(context, AppRoutes.signIn, (route) => false);
+                }
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.error,

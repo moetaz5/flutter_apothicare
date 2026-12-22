@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
@@ -9,13 +10,21 @@ class CustomMapMarkerHelper {
   static BitmapDescriptor? selectedMarker;
   static BitmapDescriptor? userLocationMarker;
   static ui.Image? _caduceusAssetImage;
+  static Future<void>? _initFuture;
 
-  static Future<void> initMarkers() async {
-    if (dayMarker != null && nightMarker != null && selectedMarker != null && userLocationMarker != null) {
-      return;
+  static Future<void> initMarkers() {
+    if (dayMarker != null &&
+        nightMarker != null &&
+        selectedMarker != null &&
+        userLocationMarker != null) {
+      return Future.value();
     }
+    return _initFuture ??= _doInitMarkers();
+  }
+
+  static Future<void> _doInitMarkers() async {
     try {
-      // Load the official caduceus asset icon in high resolution for crisp rendering
+      // Load the official caduceus asset icon once in high resolution for crisp rendering
       if (_caduceusAssetImage == null) {
         try {
           final ByteData data = await rootBundle.load('assets/images/icone-40.png');
@@ -30,32 +39,38 @@ class CustomMapMarkerHelper {
         }
       }
 
-      dayMarker = await _createMarkerIcon(
-        mainColor: const Color(0xFF1B5E20),
-        accentColor: const Color(0xFF43A047),
-        iconColor: const Color(0xFF1B5E20),
-        isNight: false,
-        isSelected: false,
-      );
+      // Render all 4 markers in parallel
+      final results = await Future.wait<BitmapDescriptor>([
+        _createMarkerIcon(
+          mainColor: const Color(0xFF1B5E20),
+          accentColor: const Color(0xFF43A047),
+          iconColor: const Color(0xFF1B5E20),
+          isNight: false,
+          isSelected: false,
+        ),
+        _createMarkerIcon(
+          mainColor: const Color(0xFF311B92),
+          accentColor: const Color(0xFF7C3AED),
+          iconColor: const Color(0xFF4C1D95),
+          isNight: true,
+          isSelected: false,
+        ),
+        _createMarkerIcon(
+          mainColor: const Color(0xFF004D40),
+          accentColor: const Color(0xFF00897B),
+          iconColor: const Color(0xFF004D40),
+          isNight: false,
+          isSelected: true,
+        ),
+        _createUserLocationIcon(),
+      ]);
 
-      nightMarker = await _createMarkerIcon(
-        mainColor: const Color(0xFF311B92),
-        accentColor: const Color(0xFF7C3AED),
-        iconColor: const Color(0xFF4C1D95),
-        isNight: true,
-        isSelected: false,
-      );
-
-      selectedMarker = await _createMarkerIcon(
-        mainColor: const Color(0xFF004D40),
-        accentColor: const Color(0xFF00897B),
-        iconColor: const Color(0xFF004D40),
-        isNight: false,
-        isSelected: true,
-      );
-
-      userLocationMarker = await _createUserLocationIcon();
+      dayMarker = results[0];
+      nightMarker = results[1];
+      selectedMarker = results[2];
+      userLocationMarker = results[3];
     } catch (_) {
+      _initFuture = null;
       dayMarker ??= BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen);
       nightMarker ??= BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueViolet);
       selectedMarker ??= BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure);

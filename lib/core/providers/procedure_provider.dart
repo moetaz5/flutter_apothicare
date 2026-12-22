@@ -38,6 +38,13 @@ class ProcedureProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
 
+  void clearCache() {
+    _procedures = [];
+    _isLoading = false;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
   Future<void> fetchProcedures({bool forceRefresh = false}) async {
     if (_procedures.isNotEmpty && !forceRefresh) {
       _refreshInBackground();

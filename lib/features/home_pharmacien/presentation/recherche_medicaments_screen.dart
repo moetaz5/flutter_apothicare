@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -48,12 +49,13 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
   }
 
   void _onBottomNavTapped(int index) {
+    final user = context.read<AuthProvider>().currentUser;
     if (index == 0) {
-      Navigator.pushNamedAndRemoveUntil(context, AppRoutes.homePharmacien, (r) => false);
+      Navigator.pushNamedAndRemoveUntil(context, user?.homeRoute ?? AppRoutes.homePharmacien, (r) => false);
     } else if (index == 1) {
-      Navigator.pushNamed(context, AppRoutes.actualites);
+      Navigator.pushNamed(context, AppRoutes.rechercheGarde);
     } else if (index == 2) {
-      Navigator.pushNamed(context, AppRoutes.profile);
+      Navigator.pushNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -163,7 +165,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
     final searchCtrl = TextEditingController();
     String currentQuery = '';
 
-    // If medicaments are not yet loaded, trigger fetch immediately
+  // Section
     final provider = context.read<MedicamentProvider>();
     if (provider.medicaments.isEmpty) {
       provider.fetchMedicaments();
@@ -235,7 +237,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                               currentQuery = q.trim();
                             });
                           },
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             hintText: 'Rechercher un médicament…',
                             hintStyle: TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
                             prefixIcon: Icon(LucideIcons.search, size: 18, color: _green),
@@ -308,7 +310,262 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
     );
   }
 
+  void _showOptionSelectorModal({
+    required String title,
+    required String searchHint,
+    required String emptyMessage,
+    required IconData itemIcon,
+    required List<OptionItem> items,
+    required OptionItem? selectedItem,
+    required ValueChanged<OptionItem> onSelected,
+  }) {
+    final searchCtrl = TextEditingController();
+    String currentQuery = '';
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) {
+          final filtered = currentQuery.isEmpty
+              ? items
+              : items
+                  .where((item) => item.label.toLowerCase().contains(currentQuery.toLowerCase()))
+                  .toList();
+
+          return Container(
+            height: MediaQuery.of(context).size.height * 0.75,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: SafeArea(
+              top: false,
+              bottom: true,
+              child: Column(
+                children: [
+                  const SizedBox(height: 12),
+                  Container(
+                    width: 44,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFCBD5E1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: _navy),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(modalCtx),
+                          icon: const Icon(LucideIcons.x, size: 20, color: Color(0xFF64748B)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: TextField(
+                        controller: searchCtrl,
+                        onChanged: (q) {
+                          setModalState(() {
+                            currentQuery = q.trim();
+                          });
+                        },
+                        decoration: InputDecoration(
+                          hintText: searchHint,
+                          hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                          prefixIcon: const Icon(LucideIcons.search, size: 18, color: _green),
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(LucideIcons.searchX, size: 36, color: Color(0xFFCBD5E1)),
+                                const SizedBox(height: 10),
+                                Text(
+                                  currentQuery.isEmpty ? emptyMessage : 'Aucun résultat trouvé pour "$currentQuery".',
+                                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ListView.separated(
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                            itemBuilder: (c, i) {
+                              final item = filtered[i];
+                              final isSelected = selectedItem?.value == item.value;
+                              return ListTile(
+                                leading: Container(
+                                  width: 36,
+                                  height: 36,
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? _green.withValues(alpha: 0.15) : const Color(0xFFF1F5F9),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(itemIcon, color: isSelected ? _green : const Color(0xFF64748B), size: 18),
+                                ),
+                                title: Text(
+                                  item.label,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                    color: isSelected ? _green : _navy,
+                                  ),
+                                ),
+                                trailing: isSelected ? const Icon(LucideIcons.check, color: _green, size: 18) : null,
+                                onTap: () {
+                                  onSelected(item);
+                                  Navigator.pop(modalCtx);
+                                },
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  bool _isJeuneUser() {
+    final user = context.read<AuthProvider>().currentUser ?? StorageService.getUser();
+    return user?.isJeunePharmacie == true || user?.idRole == 7 || user?.idRole == 8;
+  }
+
+  void _showTypeSelectorModal() {
+    final isJeune = _isJeuneUser();
+    final types = [
+      const OptionItem(value: 1, label: 'Rupture'),
+      if (!isJeune) const OptionItem(value: 2, label: 'Échange'),
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (modalCtx) {
+        return Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: SafeArea(
+            top: false,
+            bottom: true,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 12),
+                Container(
+                  width: 44,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Sélectionner un type',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: _navy),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(modalCtx),
+                        icon: const Icon(LucideIcons.x, size: 20, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  itemCount: types.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                  itemBuilder: (c, i) {
+                    final item = types[i];
+                    final isSelected = _selectedType == item.value;
+                    final icon = item.value == 2 ? LucideIcons.arrowLeftRight : LucideIcons.circleAlert;
+                    return ListTile(
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: isSelected ? _green.withValues(alpha: 0.15) : const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(icon, color: isSelected ? _green : const Color(0xFF64748B), size: 18),
+                      ),
+                      title: Text(
+                        item.label,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                          color: isSelected ? _green : _navy,
+                        ),
+                      ),
+                      trailing: isSelected ? const Icon(LucideIcons.check, color: _green, size: 18) : null,
+                      onTap: () {
+                        setState(() {
+                          _selectedType = item.value;
+                          if (item.value != 2) {
+                            _selectedGrossistes.clear();
+                            _selectedDateExpiration = null;
+                          }
+                        });
+                        Navigator.pop(modalCtx);
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _showGrossisteMultiSelector(List<GrossisteItem> allGrossistes) {
+    final sortedGrossistes = List<GrossisteItem>.from(allGrossistes)
+      ..sort(
+        (a, b) => a.nom
+            .trim()
+            .toLowerCase()
+            .compareTo(b.nom.trim().toLowerCase()),
+      );
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -354,10 +611,10 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                   Expanded(
                     child: ListView.separated(
                       padding: const EdgeInsets.only(bottom: 12),
-                      itemCount: allGrossistes.length,
+                      itemCount: sortedGrossistes.length,
                       separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
                       itemBuilder: (c, i) {
-                        final item = allGrossistes[i];
+                        final item = sortedGrossistes[i];
                         final isSelected = _selectedGrossistes.any((g) => g.id == item.id);
                         return CheckboxListTile(
                           value: isSelected,
@@ -394,6 +651,9 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
   }
 
   void _handleDiffuser() async {
+    final isJeune = _isJeuneUser();
+    final effectiveType = isJeune ? 1 : _selectedType;
+
     if (_selectedMedicament == null) {
       AppToast.showInfo('Veuillez sélectionner un médicament.', context);
       return;
@@ -404,29 +664,36 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
       return;
     }
 
-    if (_selectedType == 2 && _selectedGrossistes.isEmpty) {
+    if (effectiveType == 2 && _selectedGrossistes.isEmpty) {
       AppToast.showInfo('Veuillez sélectionner au moins un grossiste pour un échange.', context);
       return;
     }
 
-    final dateStr = _selectedDateExpiration != null
+    final dateStr = effectiveType == 2 && _selectedDateExpiration != null
         ? DateFormat('yyyy-MM-dd').format(_selectedDateExpiration!)
         : null;
 
-    final grossisteIds = _selectedGrossistes.map((g) => g.id).toList();
+    final grossisteIds = effectiveType == 2
+        ? _selectedGrossistes.map((g) => g.id).toList()
+        : <int>[];
 
-    final ok = await context.read<MedicamentProvider>().addDemande(
+    final currentUser =
+        context.read<AuthProvider>().currentUser ?? StorageService.getUser();
+    final medProvider = context.read<MedicamentProvider>();
+
+    final ok = await medProvider.addDemande(
           idMedicament: _selectedMedicament!.value,
           idGouvernorat: _selectedGouvernorat?.value,
           idTbgarde: _selectedZone?.value,
-          type: _selectedType,
+          type: effectiveType,
           dateExpiration: dateStr,
           grossistes: grossisteIds,
+          idPharmacien: currentUser?.id,
         );
 
     if (mounted) {
       if (ok) {
-        AppToast.showSuccess('Disponibilité diffusée avec succès !', context);
+        AppToast.showSuccess('Demande diffusée avec succès !', context);
         setState(() {
           _selectedMedicament = null;
           _selectedGouvernorat = null;
@@ -436,7 +703,10 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
           _selectedDateExpiration = null;
         });
       } else {
-        AppToast.showError('Échec de la diffusion.', context);
+        AppToast.showError(
+          medProvider.lastErrorMessage ?? 'Échec de la diffusion.',
+          context,
+        );
       }
     }
   }
@@ -446,16 +716,18 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
     final topPadding = MediaQuery.of(context).padding.top;
     final auth = context.watch<AuthProvider>();
     final medProvider = context.watch<MedicamentProvider>();
-    final currentUser = StorageService.getUser();
+    final currentUser = auth.currentUser ?? StorageService.getUser();
     final currentUserId = currentUser?.id;
     final currentUserRole = currentUser?.idRole ?? 2;
+    final isJeune = currentUser?.isJeunePharmacie == true || currentUserRole == 7 || currentUserRole == 8;
+    final effectiveType = isJeune ? 1 : _selectedType;
 
     return Scaffold(
       backgroundColor: _bgGrey,
       body: SingleChildScrollView(
         child: Column(
           children: [
-            // ─── HERO HEADER (Identique React RechercheMedicaments.jsx) ───
+  // Section
             Container(
               width: double.infinity,
               decoration: const BoxDecoration(
@@ -491,7 +763,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                       children: [
                         // Top Bar: Back Button
                         Align(
-                          alignment: Alignment.centerLeft,
+                          alignment: AlignmentDirectional.centerStart,
                           child: InkWell(
                             onTap: () => Navigator.pop(context),
                             borderRadius: BorderRadius.circular(30),
@@ -811,7 +1083,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                   ),
                   const SizedBox(height: 20),
 
-                  // ═══ CARD 2: AJOUTER UN MÉDICAMENT DISPONIBLE ═══
+  // Section
                   Container(
                     width: double.infinity,
                     decoration: BoxDecoration(
@@ -830,7 +1102,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Ajouter un médicament disponible',
+                          'Ajouter un médicament recherché',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
@@ -839,7 +1111,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                         ),
                         const SizedBox(height: 18),
 
-                        // Champ: Médicament *
+  // Section
                         const Text(
                           'MÉDICAMENT *',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B), letterSpacing: 0.5),
@@ -884,31 +1156,47 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B), letterSpacing: 0.5),
                         ),
                         const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                        InkWell(
+                          onTap: () => _showOptionSelectorModal(
+                            title: 'Sélectionner un gouvernorat',
+                            searchHint: 'Rechercher un gouvernorat…',
+                            emptyMessage: 'Aucun gouvernorat disponible.',
+                            itemIcon: LucideIcons.mapPin,
+                            items: medProvider.gouvernorats,
+                            selectedItem: _selectedGouvernorat,
+                            onSelected: (val) {
+                              setState(() {
+                                _selectedGouvernorat = val;
+                                _selectedZone = null;
+                              });
+                            },
                           ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<OptionItem>(
-                              value: _selectedGouvernorat,
-                              hint: const Text('Gouvernorats', style: TextStyle(fontSize: 13, color: Color(0xFF94A3B8))),
-                              isExpanded: true,
-                              icon: const Icon(LucideIcons.chevronDown, size: 18, color: _green),
-                              items: medProvider.gouvernorats.map((g) {
-                                return DropdownMenuItem(
-                                  value: g,
-                                  child: Text(g.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                );
-                              }).toList(),
-                              onChanged: (val) {
-                                setState(() {
-                                  _selectedGouvernorat = val;
-                                  _selectedZone = null;
-                                });
-                              },
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(LucideIcons.mapPin, size: 16, color: _green),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _selectedGouvernorat?.label ?? 'Gouvernorats',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _selectedGouvernorat != null ? _navy : const Color(0xFF94A3B8),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const Icon(LucideIcons.chevronDown, size: 16, color: _green),
+                              ],
                             ),
                           ),
                         ),
@@ -920,31 +1208,47 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B), letterSpacing: 0.5),
                         ),
                         const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                        InkWell(
+                          onTap: () => _showOptionSelectorModal(
+                            title: 'Sélectionner un TB de garde',
+                            searchHint: 'Rechercher un TB de garde…',
+                            emptyMessage: 'Aucun TB de garde disponible.',
+                            itemIcon: LucideIcons.calendarRange,
+                            items: medProvider.zones,
+                            selectedItem: _selectedZone,
+                            onSelected: (val) {
+                              setState(() {
+                                _selectedZone = val;
+                                _selectedGouvernorat = null;
+                              });
+                            },
                           ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<OptionItem>(
-                              value: _selectedZone,
-                              hint: const Text('Tb Gardes', style: TextStyle(fontSize: 13, color: Color(0xFF94A3B8))),
-                              isExpanded: true,
-                              icon: const Icon(LucideIcons.chevronDown, size: 18, color: _green),
-                              items: medProvider.zones.map((z) {
-                                return DropdownMenuItem(
-                                  value: z,
-                                  child: Text(z.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                );
-                              }).toList(),
-                              onChanged: (val) {
-                                setState(() {
-                                  _selectedZone = val;
-                                  _selectedGouvernorat = null;
-                                });
-                              },
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(LucideIcons.calendarRange, size: 16, color: _green),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _selectedZone?.label ?? 'Tb Gardes',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _selectedZone != null ? _navy : const Color(0xFF94A3B8),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const Icon(LucideIcons.chevronDown, size: 16, color: _green),
+                              ],
                             ),
                           ),
                         ),
@@ -956,39 +1260,44 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF64748B), letterSpacing: 0.5),
                         ),
                         const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFFE2E8F0)),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<int>(
-                              value: _selectedType,
-                              isExpanded: true,
-                              icon: const Icon(LucideIcons.chevronDown, size: 18, color: _green),
-                              items: const [
-                                DropdownMenuItem(value: 1, child: Text('Rupture', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))),
-                                DropdownMenuItem(value: 2, child: Text('Échange', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))),
+                        InkWell(
+                          onTap: _showTypeSelectorModal,
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  effectiveType == 2 ? LucideIcons.arrowLeftRight : LucideIcons.circleAlert,
+                                  size: 16,
+                                  color: _green,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    effectiveType == 2 ? 'Échange' : 'Rupture',
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _navy,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const Icon(LucideIcons.chevronDown, size: 16, color: _green),
                               ],
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() {
-                                    _selectedType = val;
-                                    if (val != 2) {
-                                      _selectedGrossistes.clear();
-                                      _selectedDateExpiration = null;
-                                    }
-                                  });
-                                }
-                              },
                             ),
                           ),
                         ),
 
                         // Conditions si Type == 2 (Échange)
-                        if (_selectedType == 2) ...[
+                        if (effectiveType == 2) ...[
                           const SizedBox(height: 14),
                           const Text(
                             'GROSSISTES *',
@@ -1096,7 +1405,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                                     child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
                                   )
                                 : const Text(
-                                    'Diffuser la disponibilité',
+                                    'Diffuser la demande',
                                     style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
                                   ),
                           ),
@@ -1104,7 +1413,7 @@ class _RechercheMedicamentsScreenState extends State<RechercheMedicamentsScreen>
                         const SizedBox(height: 12),
                         const Center(
                           child: Text(
-                            'Votre disponibilité sera visible pendant 24h.',
+                            'Votre demande sera visible pendant 24h.',
                             style: TextStyle(fontSize: 12, color: Color(0xFF6B7280), fontWeight: FontWeight.w500),
                           ),
                         ),

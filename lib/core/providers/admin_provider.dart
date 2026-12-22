@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../models/garde_model.dart';
 import '../network/api_client.dart';
 import '../storage/storage_service.dart';
 
@@ -27,6 +28,8 @@ class AdminProvider extends ChangeNotifier {
   List<Map<String, dynamic>> _adminGardes = [];
   List<Map<String, dynamic>> _gardesJours = [];
   List<Map<String, dynamic>> _historiqueGardes = [];
+  List<Map<String, dynamic>> _horaires = [];
+  List<Map<String, dynamic>> _declarantScans = [];
   String _selectedYear = '';
   int? _selectedYearId;
 
@@ -86,8 +89,34 @@ class AdminProvider extends ChangeNotifier {
   List<Map<String, dynamic>> get adminGardes => _adminGardes;
   List<Map<String, dynamic>> get gardesJours => _gardesJours;
   List<Map<String, dynamic>> get historiqueGardes => _historiqueGardes;
+  List<Map<String, dynamic>> get horaires => _horaires;
+  List<Map<String, dynamic>> get declarantScans => _declarantScans;
   String get selectedYear => _selectedYear;
   int? get selectedYearId => _selectedYearId;
+
+  void clearCache() {
+    _users = [];
+    _filteredUsers = [];
+    _services = [];
+    _joursFeries = [];
+    _categories = [];
+    _annonces = [];
+    _themes = [];
+    _annees = [];
+    _tbGardes = [];
+    _gouvernorats = [];
+    _adminGardes = [];
+    _gardesJours = [];
+    _historiqueGardes = [];
+    _horaires = [];
+    _selectedRoleFilter = 'all';
+    _searchQuery = '';
+    _selectedYear = '';
+    _selectedYearId = null;
+    _isLoading = false;
+    _errorMessage = null;
+    notifyListeners();
+  }
 
   // 1. Fetch Users (Identique React: POST user/allUser avec id_user et id_role + fallbacks)
   Future<void> fetchUsers({bool forceRefresh = false}) async {
@@ -767,6 +796,27 @@ class AdminProvider extends ChangeNotifier {
       }
     } catch (_) {}
     return false;
+  }
+
+  // Postuler à une annonce (Identique React: PUT annonce/postuleAnnonce)
+  Future<({bool success, String message})> postuleAnnonce({
+    required int id,
+    required String email,
+    required String nom,
+  }) async {
+    try {
+      final response = await _api.put('annonce/postuleAnnonce', data: {
+        'id': id,
+        'email': email.trim(),
+        'nom': nom.trim(),
+      });
+      if (response.statusCode == 200 || response.statusCode == 201 || response.data == true || response.data?['success'] == true) {
+        return (success: true, message: 'Votre candidature pour $nom a été envoyée avec succès !');
+      }
+      return (success: false, message: "La candidature n'a pas pu être envoyée. Veuillez réessayer.");
+    } catch (e) {
+      return (success: false, message: 'Une erreur est survenue lors de l\'envoi de la candidature.');
+    }
   }
 
   // 6. Fetch Thèmes
@@ -1818,20 +1868,189 @@ class AdminProvider extends ChangeNotifier {
     return [];
   }
 
-  // Fetch User Zones Gardes (POST user/getUserById)
+  // Normalize zone items returned from userGetById (zonesgardes) or getZoneByRegional
+  List<Map<String, dynamic>> _normalizeZoneItems(List rawList) {
+    return rawList.whereType<Map>().map((m) {
+      final map = Map<String, dynamic>.from(m);
+      final resolvedId = map['id'] ?? map['value'] ?? map['id_zonegarde'] ?? map['id_tbgarde'];
+      final resolvedLabel = map['nom_zone'] ?? map['designation'] ?? map['nom'] ?? map['label'] ?? 'Zone';
+      return {
+        ...map,
+        'id': resolvedId,
+        'value': resolvedId,
+        'nom_zone': resolvedLabel,
+        'designation': resolvedLabel,
+        'nom': resolvedLabel,
+        'label': resolvedLabel,
+      };
+    }).toList();
+  }
+
+  // Fetch User Details by ID (Identique React userGetById: POST user/getUser avec header id)
+  Future<Map<String, dynamic>?> fetchUserDetailsById(int userId) async {
+    try {
+      final response = await _api.post(
+        'user/getUser',
+        data: {'id': userId},
+        options: Options(headers: {'id': userId.toString()}),
+      );
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+    } catch (_) {
+      try {
+        final res2 = await _api.post('user/getUserById', data: {'id': userId});
+        if (res2.data is Map) {
+          return Map<String, dynamic>.from(res2.data as Map);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  // Fetch User Zones Gardes (Identique React userGetById -> zonesgardes & fetchZoneByRegional)
   Future<List<Map<String, dynamic>>> fetchUserZonesGardes(int userId) async {
     try {
-      final response = await _api.post('user/getUserById', data: {'id': userId});
-      if (response.data is Map && response.data['zonesgardes'] is List) {
-        return (response.data['zonesgardes'] as List)
-            .whereType<Map>()
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
+      final data = await fetchUserDetailsById(userId);
+      if (data != null && data['zonesgardes'] is List && (data['zonesgardes'] as List).isNotEmpty) {
+        return _normalizeZoneItems(data['zonesgardes'] as List);
       }
     } catch (_) {}
+
+    try {
+      final resZone = await _api.post('zone/getZoneByRegional', data: {'id_user': userId});
+      if (resZone.data is List && (resZone.data as List).isNotEmpty) {
+        return _normalizeZoneItems(resZone.data as List);
+      } else if (resZone.data is Map && resZone.data['data'] is List) {
+        return _normalizeZoneItems(resZone.data['data'] as List);
+      }
+    } catch (_) {}
+
     // Fallback return all active tbGardes
     if (_tbGardes.isEmpty) await fetchTbGardes();
-    return _tbGardes;
+    return _normalizeZoneItems(_tbGardes);
+  }
+
+  // Fetch User Gouvernorats for Regional (Identique React userGetById -> gouvernorats)
+  Future<List<Map<String, dynamic>>> fetchUserGouvernorats(int userId) async {
+    try {
+      final data = await fetchUserDetailsById(userId);
+      if (data != null && data['gouvernorats'] is List && (data['gouvernorats'] as List).isNotEmpty) {
+        return (data['gouvernorats'] as List).whereType<Map>().map((m) {
+          final map = Map<String, dynamic>.from(m);
+          final resolvedId = map['id'] ?? map['value'] ?? map['id_gouvernorat'];
+          final resolvedNom = map['nom'] ?? map['designation'] ?? map['label'] ?? 'Gouvernorat';
+          return {
+            ...map,
+            'id': resolvedId,
+            'value': resolvedId,
+            'nom': resolvedNom,
+            'label': resolvedNom,
+          };
+        }).toList();
+      }
+    } catch (_) {}
+
+    if (_gouvernorats.isEmpty) await fetchGouvernorats();
+    return _gouvernorats;
+  }
+
+  // Find Gardes by TB de Garde (Identique React FindMaps.jsx: POST garde/findGardes)
+  Future<List<GardeModel>> findGardesByZone(int idGarde) async {
+    try {
+      final response = await _api.post('garde/findGardes', data: {'id_garde': idGarde});
+      final rawList = _extractList(response.data);
+      return rawList
+          .map((item) => GardeModel.fromJson(item))
+          .where((g) => g.lat != null && g.lng != null && g.lat != 0 && g.lng != 0)
+          .toList();
+    } catch (e) {
+      debugPrint('findGardesByZone error: $e');
+      return [];
+    }
+  }
+
+  // Fetch Night Pharmaciens by Gouvernorat (Identique React FindMapsNuit.jsx: POST user/fetchPharmaciensByIdGv)
+  Future<List<GardeModel>> fetchPharmaciensByIdGv(int idGv) async {
+    try {
+      final response = await _api.post('user/fetchPharmaciensByIdGv', data: {'id_gv': idGv});
+      final rawList = _extractList(response.data);
+      return rawList
+          .map((item) => GardeModel.fromJson(item))
+          .where((g) => g.lat != null && g.lng != null && g.lat != 0 && g.lng != 0)
+          .toList();
+    } catch (e) {
+      debugPrint('fetchPharmaciensByIdGv error: $e');
+      return [];
+    }
+  }
+
+  // Fetch Horaires Ramadan (Identique React ValidationHoraire.jsx: POST user/allHoraire)
+  Future<void> fetchHoraires({bool forceRefresh = false}) async {
+    if (_horaires.isNotEmpty && !forceRefresh) return;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final response = await _api.post('user/allHoraire', useCache: true, forceRefresh: forceRefresh);
+      final list = _extractList(response.data);
+      _horaires = list;
+    } catch (e) {
+      debugPrint('fetchHoraires error: $e');
+      _errorMessage = 'Impossible de charger les horaires.';
+    }
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  // Validate or Cancel Horaire Ramadan (Identique React ValidationHoraire.jsx: PUT user/validateHoraire)
+  Future<({bool success, String message})> validateHoraire({
+    required int idUser,
+    required String action, // 'validate' or 'cancel'
+  }) async {
+    // Optimistic update
+    final newStatus = action == 'validate' ? 1 : 2;
+    final idx = _horaires.indexWhere((h) => h['id'] == idUser || h['id']?.toString() == idUser.toString());
+    final oldStatus = idx != -1 ? _horaires[idx]['horaire_validation'] : null;
+    if (idx != -1) {
+      _horaires[idx]['horaire_validation'] = newStatus;
+      notifyListeners();
+    }
+
+    try {
+      final response = await _api.put('user/validateHoraire', data: {
+        'id_user': idUser,
+        'action': action,
+      });
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        await fetchHoraires(forceRefresh: true);
+        return (
+          success: true,
+          message: action == 'validate' ? 'Horaire validé' : 'Horaire annulé',
+        );
+      }
+    } catch (_) {
+      try {
+        final res2 = await _api.post('user/validateHoraire', data: {
+          'id_user': idUser,
+          'action': action,
+        });
+        if (res2.statusCode == 200 || res2.statusCode == 201) {
+          await fetchHoraires(forceRefresh: true);
+          return (
+            success: true,
+            message: action == 'validate' ? 'Horaire validé' : 'Horaire annulé',
+          );
+        }
+      } catch (_) {}
+    }
+
+    if (idx != -1) {
+      _horaires[idx]['horaire_validation'] = oldStatus;
+      notifyListeners();
+    }
+    return (success: false, message: 'Une erreur est survenue');
   }
 
   // ─── USER MUTATION ACTIONS (Exactement identique React) ───
@@ -1895,12 +2114,14 @@ class AdminProvider extends ChangeNotifier {
       if (response.statusCode == 200 || response.statusCode == 201) {
         return true;
       }
-    } catch (_) {
-      try {
-        await _api.post('user/etatUpdated', data: {'id': userId, 'etat': newEtat});
+    } catch (_) {}
+
+    try {
+      final res2 = await _api.post('user/etatUpdated', data: {'id': userId, 'etat': newEtat});
+      if (res2.statusCode == 200 || res2.statusCode == 201) {
         return true;
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
     // Revert if error
     if (index != -1) {
       _users[index]['etat'] = currentEtat;
@@ -2041,17 +2262,28 @@ class AdminProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-    } catch (_) {
-      try {
-        final res2 = await _api.post('user/deleteUser', data: {'id': userId});
-        if (res2.statusCode == 200 || res2.statusCode == 201) {
-          _users.removeWhere((u) => u['id'] == userId || u['id'].toString() == userId.toString());
-          _applyUserFilter();
-          notifyListeners();
-          return true;
-        }
-      } catch (_) {}
-    }
+    } catch (_) {}
+
+    try {
+      final res2 = await _api.delete('user/deleteUser', data: {'id': userId, 'etat': 0});
+      if (res2.statusCode == 200 || res2.statusCode == 201) {
+        _users.removeWhere((u) => u['id'] == userId || u['id'].toString() == userId.toString());
+        _applyUserFilter();
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+
+    try {
+      final res3 = await _api.post('user/etatUpdated', data: {'id': userId, 'etat': 0});
+      if (res3.statusCode == 200 || res3.statusCode == 201) {
+        _users.removeWhere((u) => u['id'] == userId || u['id'].toString() == userId.toString());
+        _applyUserFilter();
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+
     return false;
   }
 
@@ -2091,6 +2323,46 @@ class AdminProvider extends ChangeNotifier {
       _errorMessage = 'Impossible de charger l\'historique des gardes.';
       _isLoading = false;
       notifyListeners();
+    }
+  }
+
+  // 18. Fetch & Delete Declared Scans (Aucun produit trouvé)
+  Future<void> fetchDeclarantScans({bool forceRefresh = false}) async {
+    if (_declarantScans.isNotEmpty && !forceRefresh) return;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final response = await _api.post(
+        'patient/getDeclarantScans',
+        useCache: !forceRefresh,
+        forceRefresh: forceRefresh,
+      );
+      _declarantScans = _extractList(response.data);
+    } catch (e) {
+      debugPrint('Error fetching declarant scans: $e');
+      _errorMessage = 'Impossible de charger les scans déclarés.';
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> deleteDeclarantScan(int id) async {
+    try {
+      final response = await _api.delete('patient/deleteDeclarantScan/$id');
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        _declarantScans.removeWhere(
+          (row) => row['id'] == id || row['id']?.toString() == id.toString(),
+        );
+        notifyListeners();
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('Error deleting declarant scan: $e');
+      return false;
     }
   }
 }

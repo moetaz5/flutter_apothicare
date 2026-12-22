@@ -12,7 +12,12 @@
           "package_name": "com.cnopt.apothicare"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "548867478787-tmfmjjjuu0g6r74dce3i5r3313gb9ksp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDoxqQp1GCcJhWeTj4YXyIjblSqavnMmXM"
@@ -20,7 +25,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "548867478787-tmfmjjjuu0g6r74dce3i5r3313gb9ksp.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "548867478787-f3as26v2oup5lcvf2ho517hi7qo843je.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "tn.gostaff.apothicare"
+              }
+            }
+          ]
         }
       }
     },
@@ -31,7 +48,20 @@
           "package_name": "tn.medicacom.epharmacie"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "548867478787-37t01qkkj2i17lij1lad6489hctg6vu2.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "tn.medicacom.epharmacie",
+            "certificate_hash": "4407b6a55d2d432de160a2fbef7406b8e475c9d4"
+          }
+        },
+        {
+          "client_id": "548867478787-tmfmjjjuu0g6r74dce3i5r3313gb9ksp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDoxqQp1GCcJhWeTj4YXyIjblSqavnMmXM"
@@ -39,26 +69,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:548867478787:android:6ae1e59dcfac6adecd8536",
-        "android_client_info": {
-          "package_name": "com.example.flutter_apothicare"
-        }
-      },
-      "oauth_client": [],
-      "api_key": [
-        {
-          "current_key": "AIzaSyDoxqQp1GCcJhWeTj4YXyIjblSqavnMmXM"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "548867478787-tmfmjjjuu0g6r74dce3i5r3313gb9ksp.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "548867478787-f3as26v2oup5lcvf2ho517hi7qo843je.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "tn.gostaff.apothicare"
+              }
+            }
+          ]
         }
       }
     }

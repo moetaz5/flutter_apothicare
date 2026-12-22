@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/models/user_model.dart';
 import 'rotating_glowing_avatar.dart';
@@ -21,7 +22,7 @@ class HeaderAvatar extends StatelessWidget {
     final hour = DateTime.now().hour;
     if (hour < 12) return 'Bonjour 👋';
     if (hour < 18) return 'Bon après-midi 👋';
-    return 'Bonne soirée 🌙';
+    return 'Bonsoir 🌙';
   }
 
   @override

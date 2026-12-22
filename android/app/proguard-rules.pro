@@ -25,3 +25,9 @@
 # Mobile Scanner
 -keep class dev.steenbakker.mobile_scanner.** { *; }
 -dontwarn dev.steenbakker.mobile_scanner.**
+
+# WebRTC & CallKit
+-keep class org.webrtc.** { *; }
+-keep class com.cloudwebrtc.webrtc.** { *; }
+-keep class com.hiennv.flutter_callkit_incoming.** { *; }
+-dontwarn org.webrtc.**

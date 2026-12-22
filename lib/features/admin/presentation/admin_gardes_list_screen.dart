@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -23,16 +24,266 @@ class _AdminGardesListScreenState extends State<AdminGardesListScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   bool _isApiLoading = false;
+  List<Map<String, dynamic>> _userZones = [];
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       final admin = context.read<AdminProvider>();
+      final user = context.read<AuthProvider>().currentUser;
       admin.fetchAnnees();
       admin.fetchTbGardes();
       admin.fetchAdminGardes(forceRefresh: true);
+      if (user?.id != null) {
+        final z = await admin.fetchUserZonesGardes(user!.id!);
+        if (mounted && z.isNotEmpty) {
+          setState(() => _userZones = z);
+        }
+      }
     });
+  }
+
+  List<Map<String, dynamic>> _getAvailableZones(AdminProvider admin) {
+    final user = context.read<AuthProvider>().currentUser;
+    if ((user?.isRegional == true || user?.idRole == 4) && _userZones.isNotEmpty) {
+      return _userZones;
+    }
+    return admin.tbGardes;
+  }
+
+  Widget _buildSelectorBox({
+    required String hint,
+    required String? selectedLabel,
+    required IconData icon,
+    required VoidCallback? onTap,
+    bool isLoading = false,
+  }) {
+    final hasSelection = selectedLabel != null && selectedLabel.isNotEmpty;
+    return InkWell(
+      onTap: isLoading ? null : onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: hasSelection ? AppColors.primaryGreen : const Color(0xFFE2E8F0),
+            width: hasSelection ? 1.4 : 1.0,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: hasSelection
+                    ? AppColors.primaryGreen.withValues(alpha: 0.14)
+                    : const Color(0xFFEFF4F8),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(
+                icon,
+                size: 16,
+                color: hasSelection ? AppColors.primaryGreen : const Color(0xFF64748B),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                isLoading ? 'Chargement...' : (hasSelection ? selectedLabel : hint),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: hasSelection ? FontWeight.w800 : FontWeight.w500,
+                  color: hasSelection ? AppColors.forestGreen : AppColors.textMuted,
+                ),
+              ),
+            ),
+            const Icon(LucideIcons.chevronDown, size: 18, color: AppColors.forestGreen),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showSearchablePickerSheet<T>({
+    required BuildContext parentContext,
+    required String title,
+    required String searchHint,
+    required IconData itemIcon,
+    required List<T> items,
+    required String Function(T) labelBuilder,
+    required bool Function(T) isSelectedBuilder,
+    required void Function(T) onSelect,
+  }) {
+    final searchCtrl = TextEditingController();
+    String currentQuery = '';
+
+    showModalBottomSheet(
+      context: parentContext,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (modalCtx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final filtered = items.where((item) {
+            if (currentQuery.isEmpty) return true;
+            return labelBuilder(item).toLowerCase().contains(currentQuery.toLowerCase());
+          }).toList();
+
+          return Container(
+            height: MediaQuery.of(parentContext).size.height * 0.72,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: AppColors.primaryGreen.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(itemIcon, size: 20, color: AppColors.primaryGreen),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.forestGreen,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(modalCtx),
+                        icon: const Icon(LucideIcons.x, size: 20, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: TextField(
+                      controller: searchCtrl,
+                      onChanged: (q) => setModalState(() => currentQuery = q.trim()),
+                      decoration: InputDecoration(
+                        hintText: searchHint,
+                        hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                        prefixIcon: const Icon(LucideIcons.search, size: 18, color: AppColors.primaryGreen),
+                        suffixIcon: currentQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(LucideIcons.x, size: 16, color: Color(0xFF94A3B8)),
+                                onPressed: () {
+                                  searchCtrl.clear();
+                                  setModalState(() => currentQuery = '');
+                                },
+                              )
+                            : null,
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(LucideIcons.searchX, size: 38, color: Color(0xFFCBD5E1)),
+                              const SizedBox(height: 10),
+                              Text(
+                                currentQuery.isEmpty
+                                    ? 'Aucune donnée disponible.'
+                                    : 'Aucun résultat pour "$currentQuery".',
+                                style: const TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                          itemBuilder: (c, i) {
+                            final item = filtered[i];
+                            final isSelected = isSelectedBuilder(item);
+                            final label = labelBuilder(item);
+                            return ListTile(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              tileColor: isSelected ? AppColors.primaryGreen.withValues(alpha: 0.08) : null,
+                              leading: Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? AppColors.primaryGreen.withValues(alpha: 0.16)
+                                      : const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(
+                                  itemIcon,
+                                  color: isSelected ? AppColors.primaryGreen : const Color(0xFF64748B),
+                                  size: 18,
+                                ),
+                              ),
+                              title: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                  color: isSelected ? AppColors.primaryGreen : AppColors.forestGreen,
+                                ),
+                              ),
+                              trailing: isSelected
+                                  ? const Icon(LucideIcons.check, color: AppColors.primaryGreen, size: 18)
+                                  : const Icon(LucideIcons.chevronRight, color: Color(0xFFCBD5E1), size: 16),
+                              onTap: () {
+                                Navigator.pop(modalCtx);
+                                onSelect(item);
+                              },
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -63,7 +314,25 @@ class _AdminGardesListScreenState extends State<AdminGardesListScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (modalCtx, setSheetState) {
           final admin = context.watch<AdminProvider>();
-          final zones = admin.tbGardes;
+          final zones = _getAvailableZones(admin);
+
+          String? selectedZoneLabel;
+          if (selectedTbGardeId != null) {
+            for (final z in zones) {
+              final zid = int.tryParse(z['id']?.toString() ?? '') ?? 0;
+              if (zid == selectedTbGardeId) {
+                selectedZoneLabel = (z['nom_zone'] ?? z['designation'] ?? 'Zone #$zid').toString();
+                break;
+              }
+            }
+          }
+
+          String? selectedPharmacieLabel;
+          if (selectedPharmacie != null) {
+            final nom = (selectedPharmacie!['nom'] ?? 'Pharmacie').toString();
+            final tva = (selectedPharmacie!['tva'] ?? selectedPharmacie!['num_cnopt'] ?? '').toString();
+            selectedPharmacieLabel = tva.isNotEmpty ? '$nom ($tva)' : nom;
+          }
 
           void loadPharmaciesForZone(int zoneId) async {
             setSheetState(() => isLoadingPharmacies = true);
@@ -192,34 +461,25 @@ class _AdminGardesListScreenState extends State<AdminGardesListScreen> {
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                   ),
                   const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: AppColors.scaffoldBackground,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.grey.shade300),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<int?>(
-                        value: selectedTbGardeId,
-                        isExpanded: true,
-                        hint: const Text('Sélectionner un TB Garde', style: TextStyle(fontSize: 14, color: AppColors.textMuted)),
-                        icon: const Icon(LucideIcons.chevronDown, size: 18, color: AppColors.textSecondary),
-                        items: zones.map((z) {
-                          final zid = int.tryParse(z['id']?.toString() ?? '');
-                          final zNom = (z['nom_zone'] ?? z['designation'] ?? 'Zone').toString();
-                          return DropdownMenuItem<int?>(
-                            value: zid,
-                            child: Text(zNom, style: const TextStyle(fontSize: 14, color: AppColors.textPrimary)),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          setSheetState(() => selectedTbGardeId = val);
-                          if (val != null) {
-                            loadPharmaciesForZone(val);
-                          }
-                        },
-                      ),
+                  _buildSelectorBox(
+                    hint: 'Sélectionner un TB Garde',
+                    selectedLabel: selectedZoneLabel,
+                    icon: LucideIcons.mapPin,
+                    onTap: () => _showSearchablePickerSheet<Map<String, dynamic>>(
+                      parentContext: modalCtx,
+                      title: 'Sélectionner un tableau de garde',
+                      searchHint: 'Rechercher une zone (ex: La Marsa, Manar…)',
+                      itemIcon: LucideIcons.mapPin,
+                      items: zones,
+                      labelBuilder: (z) => (z['nom_zone'] ?? z['designation'] ?? 'Zone').toString(),
+                      isSelectedBuilder: (z) => (int.tryParse(z['id']?.toString() ?? '') ?? 0) == selectedTbGardeId,
+                      onSelect: (z) {
+                        final val = int.tryParse(z['id']?.toString() ?? '');
+                        setSheetState(() => selectedTbGardeId = val);
+                        if (val != null) {
+                          loadPharmaciesForZone(val);
+                        }
+                      },
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -253,44 +513,33 @@ class _AdminGardesListScreenState extends State<AdminGardesListScreen> {
                           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
                         ),
                         const SizedBox(height: 4),
-                        isLoadingPharmacies
-                            ? const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 8),
-                                child: Center(child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00897B))),
-                              )
-                            : Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(color: Colors.grey.shade300),
-                                ),
-                                child: DropdownButtonHideUnderline(
-                                  child: DropdownButton<Map<String, dynamic>?>(
-                                    value: selectedPharmacie,
-                                    isExpanded: true,
-                                    hint: Text(
-                                      selectedTbGardeId == null
-                                          ? 'Veuillez d\'abord choisir la zone'
-                                          : zonePharmacies.isEmpty
-                                              ? 'Aucune pharmacie trouvée'
-                                              : 'Sélectionner la pharmacie',
-                                      style: const TextStyle(fontSize: 13, color: AppColors.textMuted),
-                                    ),
-                                    icon: const Icon(LucideIcons.chevronDown, size: 16, color: AppColors.textSecondary),
-                                    items: zonePharmacies.map((p) {
+                        _buildSelectorBox(
+                          hint: selectedTbGardeId == null
+                              ? 'Veuillez d\'abord choisir la zone'
+                              : zonePharmacies.isEmpty
+                                  ? 'Aucune pharmacie trouvée'
+                                  : 'Sélectionner la pharmacie',
+                          selectedLabel: selectedPharmacieLabel,
+                          icon: LucideIcons.building2,
+                          isLoading: isLoadingPharmacies,
+                          onTap: selectedTbGardeId == null
+                              ? () => AppToast.showInfo('Veuillez d\'abord sélectionner une zone TB Garde')
+                              : () => _showSearchablePickerSheet<Map<String, dynamic>>(
+                                    parentContext: modalCtx,
+                                    title: 'Sélectionner une pharmacie',
+                                    searchHint: 'Rechercher par nom ou CNOPT...',
+                                    itemIcon: LucideIcons.building2,
+                                    items: zonePharmacies,
+                                    labelBuilder: (p) {
                                       final nom = (p['nom'] ?? 'Pharmacie').toString();
                                       final tva = (p['tva'] ?? p['num_cnopt'] ?? '').toString();
-                                      final label = tva.isNotEmpty ? '$nom ($tva)' : nom;
-                                      return DropdownMenuItem<Map<String, dynamic>?>(
-                                        value: p,
-                                        child: Text(label, style: const TextStyle(fontSize: 13, color: AppColors.textPrimary)),
-                                      );
-                                    }).toList(),
-                                    onChanged: (val) => setSheetState(() => selectedPharmacie = val),
+                                      return tva.isNotEmpty ? '$nom ($tva)' : nom;
+                                    },
+                                    isSelectedBuilder: (p) =>
+                                        selectedPharmacie != null && p['id'] == selectedPharmacie!['id'],
+                                    onSelect: (p) => setSheetState(() => selectedPharmacie = p),
                                   ),
-                                ),
-                              ),
+                        ),
                         const SizedBox(height: 10),
 
                         // Dates début & fin
@@ -580,7 +829,18 @@ class _AdminGardesListScreenState extends State<AdminGardesListScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (modalCtx, setSheetState) {
           final admin = context.watch<AdminProvider>();
-          final zones = admin.tbGardes;
+          final zones = _getAvailableZones(admin);
+
+          String? selectedZoneLabel;
+          if (selectedTbGardeId != null) {
+            for (final z in zones) {
+              final zid = int.tryParse(z['id']?.toString() ?? '') ?? 0;
+              if (zid == selectedTbGardeId) {
+                selectedZoneLabel = (z['nom_zone'] ?? z['designation'] ?? 'Zone #$zid').toString();
+                break;
+              }
+            }
+          }
           final annee = admin.selectedYear.isNotEmpty ? admin.selectedYear : DateTime.now().year.toString();
 
           return Container(
@@ -645,29 +905,22 @@ class _AdminGardesListScreenState extends State<AdminGardesListScreen> {
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                 ),
                 const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: AppColors.scaffoldBackground,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey.shade300),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<int?>(
-                      value: selectedTbGardeId,
-                      isExpanded: true,
-                      hint: const Text('Sélectionner un TB Garde', style: TextStyle(fontSize: 14, color: AppColors.textMuted)),
-                      icon: const Icon(LucideIcons.chevronDown, size: 18, color: AppColors.textSecondary),
-                      items: zones.map((z) {
-                        final zid = int.tryParse(z['id']?.toString() ?? '');
-                        final zNom = (z['nom_zone'] ?? z['designation'] ?? 'Zone').toString();
-                        return DropdownMenuItem<int?>(
-                          value: zid,
-                          child: Text(zNom, style: const TextStyle(fontSize: 14, color: AppColors.textPrimary)),
-                        );
-                      }).toList(),
-                      onChanged: (val) => setSheetState(() => selectedTbGardeId = val),
-                    ),
+                _buildSelectorBox(
+                  hint: 'Sélectionner un TB Garde',
+                  selectedLabel: selectedZoneLabel,
+                  icon: LucideIcons.mapPin,
+                  onTap: () => _showSearchablePickerSheet<Map<String, dynamic>>(
+                    parentContext: modalCtx,
+                    title: 'Sélectionner un tableau de garde',
+                    searchHint: 'Rechercher une zone (ex: La Marsa, Manar…)',
+                    itemIcon: LucideIcons.mapPin,
+                    items: zones,
+                    labelBuilder: (z) => (z['nom_zone'] ?? z['designation'] ?? 'Zone').toString(),
+                    isSelectedBuilder: (z) => (int.tryParse(z['id']?.toString() ?? '') ?? 0) == selectedTbGardeId,
+                    onSelect: (z) {
+                      final val = int.tryParse(z['id']?.toString() ?? '');
+                      setSheetState(() => selectedTbGardeId = val);
+                    },
                   ),
                 ),
                 const SizedBox(height: 16),

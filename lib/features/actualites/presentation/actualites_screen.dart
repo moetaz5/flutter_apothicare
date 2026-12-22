@@ -1,5 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -33,7 +34,7 @@ class _ActualitesScreenState extends State<ActualitesScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final user = context.read<AuthProvider>().currentUser;
-      final isAdmin = user?.isAdmin == true || user?.idRole == 1;
+        final isAdmin = user?.isAdmin == true || user?.idRole == 1;
       context.read<ActualiteProvider>().fetchActualites(forceRefresh: true, isAdmin: isAdmin);
     });
   }
@@ -46,19 +47,12 @@ class _ActualitesScreenState extends State<ActualitesScreen> {
 
   void _onBottomNavTapped(int index) {
     final user = context.read<AuthProvider>().currentUser;
-    final isAdmin = user?.isAdmin == true || user?.idRole == 1;
     if (index == 0) {
-      if (isAdmin) {
-        Navigator.pushReplacementNamed(context, AppRoutes.homeAdmin);
-      } else if (user?.isPatient == true) {
-        Navigator.pushReplacementNamed(context, AppRoutes.homePatient);
-      } else {
-        Navigator.pushReplacementNamed(context, AppRoutes.homePharmacien);
-      }
+      Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePatient);
     } else if (index == 1) {
       // Already on Actualités
     } else if (index == 2) {
-      Navigator.pushReplacementNamed(context, AppRoutes.profile);
+      Navigator.pushReplacementNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -98,29 +92,7 @@ class _ActualitesScreenState extends State<ActualitesScreen> {
   }
 
   String _formatTimeAgo(String? dateStr) {
-    if (dateStr == null || dateStr.isEmpty) return 'Récemment';
-    try {
-      final date = DateTime.tryParse(dateStr);
-      if (date == null) return dateStr;
-      final diff = DateTime.now().difference(date);
-      if (diff.inDays > 365) {
-        final years = (diff.inDays / 365).floor();
-        return 'il y a $years an${years > 1 ? 's' : ''}';
-      } else if (diff.inDays > 30) {
-        final months = (diff.inDays / 30).floor();
-        return 'il y a $months mois';
-      } else if (diff.inDays > 0) {
-        return 'il y a ${diff.inDays} jour${diff.inDays > 1 ? 's' : ''}';
-      } else if (diff.inHours > 0) {
-        return 'il y a ${diff.inHours} h';
-      } else if (diff.inMinutes > 0) {
-        return 'il y a ${diff.inMinutes} min';
-      } else {
-        return "À l'instant";
-      }
-    } catch (_) {
-      return dateStr;
-    }
+    return context.read<ActualiteProvider>().formatTimeAgo(dateStr);
   }
 
   void _showActualiteDetails(ActualiteModel act, String themeName) {
@@ -191,20 +163,14 @@ class _ActualitesScreenState extends State<ActualitesScreen> {
                         children: [
                           // Top Bar: Back Button
                           Align(
-                            alignment: Alignment.centerLeft,
+                            alignment: AlignmentDirectional.centerStart,
                             child: InkWell(
                               onTap: () {
                                 if (Navigator.canPop(context)) {
                                   Navigator.pop(context);
                                 } else {
                                   final user = auth.currentUser;
-                                  if (user?.isAdmin == true || user?.idRole == 1) {
-                                    Navigator.pushReplacementNamed(context, AppRoutes.homeAdmin);
-                                  } else if (user?.isPatient == true) {
-                                    Navigator.pushReplacementNamed(context, AppRoutes.homePatient);
-                                  } else {
-                                    Navigator.pushReplacementNamed(context, AppRoutes.homePharmacien);
-                                  }
+                                  Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePatient);
                                 }
                               },
                               borderRadius: BorderRadius.circular(30),

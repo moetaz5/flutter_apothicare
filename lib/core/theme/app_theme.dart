@@ -3,8 +3,36 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_colors.dart';
 
+class _FastSlideFadePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _FastSlideFadePageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curved = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: curved.drive(
+          Tween<Offset>(begin: const Offset(0.04, 0.0), end: Offset.zero),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
 class AppTheme {
-  static ThemeData get lightTheme {
+  static ThemeData? _cachedLightTheme;
+
+  static ThemeData get lightTheme => _cachedLightTheme ??= _buildLightTheme();
+
+  static ThemeData _buildLightTheme() {
     final baseTextTheme = GoogleFonts.interTextTheme();
 
     return ThemeData(
@@ -77,9 +105,9 @@ class AppTheme {
       splashFactory: InkRipple.splashFactory,
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
-          TargetPlatform.iOS: FadeUpwardsPageTransitionsBuilder(),
-          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.android: _FastSlideFadePageTransitionsBuilder(),
+          TargetPlatform.iOS: _FastSlideFadePageTransitionsBuilder(),
+          TargetPlatform.windows: _FastSlideFadePageTransitionsBuilder(),
         },
       ),
     );

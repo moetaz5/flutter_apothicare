@@ -48,7 +48,13 @@ class DemandeMedicamentItem {
                     : int.tryParse(g['id_grossiste']?.toString() ?? '0') ?? 0,
                 nom: g['grossiste']?.toString() ?? g['nom']?.toString() ?? '',
               ))
-          .toList();
+          .toList()
+        ..sort(
+          (a, b) => a.nom
+              .trim()
+              .toLowerCase()
+              .compareTo(b.nom.trim().toLowerCase()),
+        );
     }
 
     DateTime? created;
@@ -101,7 +107,7 @@ class OptionItem {
   final dynamic value;
   final String label;
 
-  OptionItem({required this.value, required this.label});
+  const OptionItem({required this.value, required this.label});
 }
 
 class MedicamentProvider extends ChangeNotifier {
@@ -133,6 +139,18 @@ class MedicamentProvider extends ChangeNotifier {
 
   int? _updatingId;
   int? get updatingId => _updatingId;
+
+  String? _lastErrorMessage;
+  String? get lastErrorMessage => _lastErrorMessage;
+
+  void clearCache() {
+    _demandes = [];
+    _isLoadingDemandes = false;
+    _isSubmitting = false;
+    _updatingId = null;
+    _lastErrorMessage = null;
+    notifyListeners();
+  }
 
   // ─── Fetch Demandes ───
   Future<void> fetchDemandes({bool forceRefresh = false}) async {
@@ -217,9 +235,9 @@ class MedicamentProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // ─── Fetch Dropdown Options (Medicaments, Gouvernorats, Zones, Grossistes) ───
+  // Section
   Future<void> fetchAllOptions() async {
-    // Launch all independently with caching so medicaments are ready right away
+  // Section
     fetchMedicaments();
     _fetchGouvernorats();
     _fetchZones();
@@ -326,11 +344,35 @@ class MedicamentProvider extends ChangeNotifier {
       _grossistes = list
           .whereType<Map<String, dynamic>>()
           .map((e) => GrossisteItem.fromJson(e))
-          .toList();
+          .toList()
+        ..sort(
+          (a, b) => a.nom
+              .trim()
+              .toLowerCase()
+              .compareTo(b.nom.trim().toLowerCase()),
+        );
       notifyListeners();
     } catch (e) {
       debugPrint('Error fetching grossistes: $e');
     }
+  }
+
+  bool _isApiSuccess(int statusCode, dynamic data) {
+    if (statusCode != 200 && statusCode != 201) return false;
+    if (data == true || data == 'true' || data == 1) return true;
+    if (data is Map && data['error'] != true && data['success'] != false) {
+      return true;
+    }
+    return false;
+  }
+
+  String? _extractApiErrorMessage(int statusCode, dynamic data) {
+    if (data is Map) {
+      final msg = (data['message'] ?? data['error'])?.toString();
+      if (msg != null && msg.trim().isNotEmpty) return msg.trim();
+    }
+    if (statusCode >= 400) return 'Erreur serveur ($statusCode)';
+    return null;
   }
 
   // ─── Add Demande ───
@@ -341,35 +383,46 @@ class MedicamentProvider extends ChangeNotifier {
     required dynamic type,
     String? dateExpiration,
     List<dynamic>? grossistes,
+    int? idPharmacien,
   }) async {
     _isSubmitting = true;
+    _lastErrorMessage = null;
     notifyListeners();
 
     try {
-      final user = StorageService.getUser();
-      final idPharmacien = user?.id;
+      final effectivePharmacienId = idPharmacien ?? StorageService.getUser()?.id;
 
       final payload = {
         'id_medicament': idMedicament,
         'id_gouvernorat': idGouvernorat,
         'id_tbgarde': idTbgarde,
-        'id_pharmacien': idPharmacien,
+        'id_pharmacien': effectivePharmacienId,
         'type': type,
         'date_expiration': (dateExpiration == null || dateExpiration.isEmpty) ? null : dateExpiration,
         'grossistes': grossistes ?? [],
       };
 
-      final response = await _api.post('medicament/addDemande', data: payload);
+      final response = await _api.post(
+        'medicament/addDemande',
+        data: payload,
+        timeout: const Duration(seconds: 30),
+      );
       _isSubmitting = false;
-      notifyListeners();
 
-      if (response.data != null && response.data['error'] != true) {
-        await fetchDemandes();
+      final statusCode = response.statusCode ?? 200;
+      final data = response.data;
+      if (_isApiSuccess(statusCode, data)) {
+        notifyListeners();
+        await fetchDemandes(forceRefresh: true);
         return true;
       }
+
+      _lastErrorMessage = _extractApiErrorMessage(statusCode, data);
+      notifyListeners();
       return false;
     } catch (e) {
       debugPrint('Error adding demande: $e');
+      _lastErrorMessage = 'Erreur réseau ou délai dépassé lors de la diffusion.';
       _isSubmitting = false;
       notifyListeners();
       return false;
@@ -384,6 +437,7 @@ class MedicamentProvider extends ChangeNotifier {
     dynamic idGrossiste,
   }) async {
     _updatingId = id;
+    _lastErrorMessage = null;
     notifyListeners();
 
     try {
@@ -398,17 +452,27 @@ class MedicamentProvider extends ChangeNotifier {
         'id_grossiste': idGrossiste,
       };
 
-      final response = await _api.post('medicament/updateDemande', data: payload);
+      final response = await _api.post(
+        'medicament/updateDemande',
+        data: payload,
+        timeout: const Duration(seconds: 20),
+      );
       _updatingId = null;
-      notifyListeners();
 
-      if (response.data != null && response.data['error'] != true) {
-        await fetchDemandes();
+      final statusCode = response.statusCode ?? 200;
+      final data = response.data;
+      if (_isApiSuccess(statusCode, data)) {
+        notifyListeners();
+        await fetchDemandes(forceRefresh: true);
         return true;
       }
+
+      _lastErrorMessage = _extractApiErrorMessage(statusCode, data);
+      notifyListeners();
       return false;
     } catch (e) {
       debugPrint('Error updating demande: $e');
+      _lastErrorMessage = 'Erreur réseau lors de la mise à jour de la demande.';
       _updatingId = null;
       notifyListeners();
       return false;

@@ -1,4 +1,6 @@
-import 'package:flutter/material.dart';
+import 'dart:math' as math;
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -6,9 +8,12 @@ import '../../../core/services/app_update_service.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/messagerie_provider.dart';
+import '../../../core/providers/patient_provider.dart';
+import '../../../core/providers/traitement_provider.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
 import '../../../shared/widgets/app_logout_dialog.dart';
+import '../../../shared/widgets/language_switcher_button.dart';
 import '../../../shared/widgets/rotating_glowing_avatar.dart';
 
 class HomePatientScreen extends StatefulWidget {
@@ -34,8 +39,15 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final auth = context.read<AuthProvider>();
       auth.fetchUnreadNotifications();
+      final patientProvider = context.read<PatientProvider>();
+      patientProvider.fetchPatientActivation();
+      patientProvider.fetchPatientPoints();
+      context.read<TraitementProvider>().fetchTraitements(
+            patientId: auth.currentUser?.id,
+            idRole: auth.currentUser?.idRole,
+          );
       AppUpdateService.checkForUpdate(context);
-      
+
       final currentUserId = auth.currentUser?.id;
       if (currentUserId != null) {
         context.read<MessagerieProvider>().startGlobalPolling(currentUserId);
@@ -46,6 +58,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
   void _onBottomNavTapped(int index) {
     if (index == 0) {
       setState(() => _currentTabIndex = 0);
+      context.read<PatientProvider>().fetchPatientActivation();
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           0,
@@ -57,7 +70,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
     }
     if (index == _currentTabIndex) return;
     if (index == 1) {
-      Navigator.pushNamed(context, AppRoutes.actualites);
+      Navigator.pushNamed(context, AppRoutes.rechercheGarde);
     } else if (index == 2) {
       Navigator.pushNamed(context, AppRoutes.profile);
     } else if (index == 3) {
@@ -73,7 +86,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
     final hour = DateTime.now().hour;
     if (hour >= 5 && hour < 12) return 'Bonjour';
     if (hour >= 12 && hour < 18) return 'Bon après-midi';
-    return 'Bonne soirée';
+    return 'Bonsoir';
   }
 
   @override
@@ -81,6 +94,45 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
     final auth = context.watch<AuthProvider>();
     final user = auth.currentUser;
     final displayName = user?.displayName ?? 'Patient';
+    final patientProvider = context.watch<PatientProvider>();
+
+    final emailNorm = (user?.email ?? '').trim().toLowerCase();
+    final loginNorm = (user?.login ?? '').trim().toLowerCase();
+    final bool isRestrictedTestAccount =
+        emailNorm == 'test@gmail.com' || loginNorm == 'test@gmail.com';
+
+    final activeMenuCards = isRestrictedTestAccount
+        ? <Widget>[]
+        : <Widget>[
+            if (patientProvider.isProfilSanteActive)
+              _buildMenuCard(
+                icon: LucideIcons.idCard,
+                label: 'Profil santé',
+                delayMs: 200,
+                onTap: () => Navigator.pushNamed(context, AppRoutes.carteSoin),
+              ),
+            if (patientProvider.isMesTraitementsActive)
+              _buildMenuCard(
+                icon: LucideIcons.check,
+                label: 'Mes traitements',
+                delayMs: 250,
+                onTap: () => Navigator.pushNamed(context, AppRoutes.observance),
+              ),
+            if (patientProvider.isHistoriquesActive)
+              _buildMenuCard(
+                icon: LucideIcons.fileText,
+                label: 'Historiques',
+                delayMs: 300,
+                onTap: () => Navigator.pushNamed(context, AppRoutes.dossierPatient),
+              ),
+            if (patientProvider.isEducationTherapeutiqueActive)
+              _buildMenuCard(
+                icon: LucideIcons.pill,
+                label: 'Éducation thérapeutique',
+                delayMs: 350,
+                onTap: () => Navigator.pushNamed(context, AppRoutes.educationTherapeutique),
+              ),
+          ];
 
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7F2),
@@ -124,149 +176,133 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
 
           SafeArea(
             bottom: false,
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              padding: const EdgeInsets.only(bottom: 110),
-              physics: const BouncingScrollPhysics(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // ─── UNIFIED SLEEK HEADER BAR ───
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
-                    child: Row(
-                      children: [
-                        // User info with glowing avatar (Expanded to prevent overflow)
-                        Expanded(
-                          child: InkWell(
-                            onTap: () => Navigator.pushNamed(context, AppRoutes.profile),
-                            borderRadius: BorderRadius.circular(30),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final contentHeight = math.max(constraints.maxHeight, 580.0);
+
+                return SingleChildScrollView(
+                  controller: _scrollController,
+                  physics: const BouncingScrollPhysics(),
+                  child: SizedBox(
+                    height: contentHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // ─── UNIFIED SLEEK HEADER BAR ───
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
                             child: Row(
                               children: [
-                                RotatingGlowingAvatar(
-                                  user: user,
-                                  size: 48,
-                                  showCameraBadge: false,
-                                  onTap: () => Navigator.pushNamed(context, AppRoutes.profile),
-                                ),
-                                const SizedBox(width: 10),
                                 Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        '${_getGreeting()} 👋',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppColors.primaryGreenDark,
+                                  child: InkWell(
+                                    onTap: () => Navigator.pushNamed(context, AppRoutes.profile),
+                                    borderRadius: BorderRadius.circular(30),
+                                    child: Row(
+                                      children: [
+                                        RotatingGlowingAvatar(
+                                          user: user,
+                                          size: 48,
+                                          showCameraBadge: false,
+                                          onTap: () => Navigator.pushNamed(context, AppRoutes.profile),
                                         ),
-                                      ),
-                                      const SizedBox(height: 1),
-                                      Text(
-                                        displayName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.w900,
-                                          color: AppColors.forestGreen,
-                                          letterSpacing: -0.3,
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                '${_getGreeting()} 👋',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: AppColors.primaryGreenDark,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 1),
+                                              Text(
+                                                displayName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 17,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: AppColors.forestGreen,
+                                                  letterSpacing: -0.3,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
+                                ).animate().fadeIn(duration: 350.ms).slideX(begin: -0.1),
+                                const SizedBox(width: 8),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const LanguageSwitcherButton(compact: true),
+                                    const SizedBox(width: 6),
+                                    _buildHeaderActionButton(
+                                      icon: LucideIcons.bell,
+                                      badgeCount: auth.unreadNotifications,
+                                      onTap: () => Navigator.pushNamed(context, AppRoutes.actualites),
+                                    ),
+                                  ],
+                                )
+                                    .animate()
+                                    .fadeIn(duration: 350.ms)
+                                    .slideX(begin: 0.1),
                               ],
                             ),
                           ),
-                        ).animate().fadeIn(duration: 350.ms).slideX(begin: -0.1),
 
-                        const SizedBox(width: 8),
+                          // ─── HERO FEATURE CARD: PHARMACIES ───
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                            child: _buildHeroPharmaciesCard(
+                              onTap: () => Navigator.pushNamed(context, AppRoutes.gardesMap),
+                            ).animate().fadeIn(delay: 150.ms, duration: 400.ms).scale(begin: const Offset(0.97, 0.97)),
+                          ),
+                          const SizedBox(height: 16),
 
-                        // Header Actions (Quick Scan & Notifications)
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _buildHeaderActionButton(
-                              icon: LucideIcons.scanLine,
-                              label: 'Scan',
-                              onTap: () => Navigator.pushNamed(context, AppRoutes.qrScanner),
+                          if (activeMenuCards.isEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 20),
+                              child: _buildScannerBannerCard(
+                                onTap: () => Navigator.pushNamed(context, AppRoutes.qrScanner),
+                              ).animate().fadeIn(delay: 200.ms, duration: 400.ms),
                             ),
-                            const SizedBox(width: 6),
-                            _buildHeaderActionButton(
-                              icon: LucideIcons.bell,
-                              badgeCount: auth.unreadNotifications,
-                              onTap: () => Navigator.pushNamed(context, AppRoutes.actualites),
+                            const Spacer(),
+                          ] else ...[
+                            // ─── 2X2 MODERN CLEAN CARDS (OCCUPE TOUT L'ESPACE CENTRAL SANS VIDE) ───
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 20),
+                                child: _buildFullHeightPatientGrid(activeMenuCards),
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+
+                            // ─── QUICK SCANNER ACTION BANNER (EN BAS) ───
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 20),
+                              child: _buildScannerBannerCard(
+                                onTap: () => Navigator.pushNamed(context, AppRoutes.qrScanner),
+                              ).animate().fadeIn(delay: 400.ms, duration: 400.ms),
                             ),
                           ],
-                        ).animate().fadeIn(duration: 350.ms).slideX(begin: 0.1),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-
-                  // ─── HERO FEATURE CARD: PHARMACIES (MATCHING ORIGINAL + MODERN TOUCH) ───
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-                    child: _buildHeroPharmaciesCard(
-                      onTap: () => Navigator.pushNamed(context, AppRoutes.gardesMap),
-                    ).animate().fadeIn(delay: 150.ms, duration: 400.ms).scale(begin: const Offset(0.97, 0.97)),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // ─── 2X2 MODERN CLEAN CARDS (EXACT ORIGINAL NAMES & ICONS) ───
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: GridView.count(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 14,
-                      childAspectRatio: 0.95,
-                      children: [
-                        _buildMenuCard(
-                          icon: LucideIcons.idCard,
-                          label: 'Profil santé',
-                          delayMs: 200,
-                          onTap: () => Navigator.pushNamed(context, AppRoutes.carteSoin),
-                        ),
-                        _buildMenuCard(
-                          icon: LucideIcons.check,
-                          label: 'Mes traitements',
-                          delayMs: 250,
-                          onTap: () => Navigator.pushNamed(context, AppRoutes.observance),
-                        ),
-                        _buildMenuCard(
-                          icon: LucideIcons.fileText,
-                          label: 'Historique médicamenteuse',
-                          delayMs: 300,
-                          onTap: () => Navigator.pushNamed(context, AppRoutes.dossierPatient),
-                        ),
-                        _buildMenuCard(
-                          icon: LucideIcons.pill,
-                          label: 'Éducation thérapeutique',
-                          delayMs: 350,
-                          onTap: () => Navigator.pushNamed(context, AppRoutes.educationTherapeutique),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-
-                  // ─── QUICK SCANNER ACTION BANNER ───
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: _buildScannerBannerCard(
-                      onTap: () => Navigator.pushNamed(context, AppRoutes.qrScanner),
-                    ).animate().fadeIn(delay: 400.ms, duration: 400.ms),
-                  ),
-                  const SizedBox(height: 20),
-                ],
-              ),
+                );
+              },
             ),
           ),
         ],
@@ -275,6 +311,9 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
         currentIndex: _currentTabIndex,
         notifCount: auth.unreadNotifications,
         onTap: _onBottomNavTapped,
+        secondIcon: LucideIcons.search,
+        secondLabel: 'Gardes',
+        showSecondBadge: false,
       ),
     );
   }
@@ -289,14 +328,14 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        padding: EdgeInsets.symmetric(horizontal: label != null ? 12 : 10, vertical: 9),
+        padding: EdgeInsets.symmetric(horizontal: label != null ? 14 : 11, vertical: 10),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
           boxShadow: [
             BoxShadow(
-              color: const Color(0xFF1E3820).withValues(alpha: 0.05),
+              color: const Color(0xFF1E3820).withValues(alpha: 0.06),
               blurRadius: 10,
               offset: const Offset(0, 3),
             ),
@@ -308,13 +347,13 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 18, color: AppColors.forestGreen),
+                Icon(icon, size: 20, color: AppColors.forestGreen),
                 if (label != null) ...[
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 6),
                   Text(
                     label,
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w700,
                       color: AppColors.forestGreen,
                     ),
@@ -337,7 +376,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
                     badgeCount > 9 ? '9+' : badgeCount.toString(),
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 9,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.bold,
                     ),
                     textAlign: TextAlign.center,
@@ -347,6 +386,39 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildFullHeightPatientGrid(List<Widget> activeCards) {
+    if (activeCards.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final rows = <Widget>[];
+    for (int i = 0; i < activeCards.length; i += 2) {
+      final hasSecond = i + 1 < activeCards.length;
+      if (i > 0) {
+        rows.add(const SizedBox(height: 14));
+      }
+      rows.add(
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: activeCards[i]),
+              if (hasSecond) ...[
+                const SizedBox(width: 14),
+                Expanded(child: activeCards[i + 1]),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: rows,
     );
   }
 
@@ -375,8 +447,8 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
         child: Stack(
           children: [
             // Ambient glowing green light orb inside card
-            Positioned(
-              right: -20,
+            PositionedDirectional(
+              end: -20,
               top: -20,
               child: Container(
                 width: 150,
@@ -389,13 +461,13 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
             ),
 
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
               child: Row(
                 children: [
                   // Logo container with crisp white badge & subtle shadow
                   Container(
-                    width: 50,
-                    height: 50,
+                    width: 52,
+                    height: 52,
                     padding: const EdgeInsets.all(7),
                     decoration: BoxDecoration(
                       color: Colors.white,
@@ -465,9 +537,9 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w500,
-                            color: Colors.white.withValues(alpha: 0.78),
+                            color: Colors.white.withValues(alpha: 0.82),
                           ),
                         ),
                       ],
@@ -533,8 +605,8 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
               children: [
                 // Soft background halo
                 Container(
-                  width: 68,
-                  height: 68,
+                  width: 72,
+                  height: 72,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: const Color(0xFF71A246).withValues(alpha: 0.12),
@@ -542,8 +614,8 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
                 ),
                 // Main Squircle with gloss border & 3D gradient
                 Container(
-                  width: 62,
-                  height: 62,
+                  width: 64,
+                  height: 64,
                   decoration: BoxDecoration(
                     gradient: const LinearGradient(
                       colors: [Color(0xFF7CB84E), Color(0xFF5A8736)],
@@ -611,14 +683,14 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Text(
               label,
               textAlign: TextAlign.center,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 14.5,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFF1E293B),
                 height: 1.25,
@@ -637,7 +709,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
       borderRadius: BorderRadius.circular(22),
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(22),
@@ -653,8 +725,8 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
         child: Row(
           children: [
             Container(
-              width: 44,
-              height: 44,
+              width: 46,
+              height: 46,
               decoration: BoxDecoration(
                 gradient: AppColors.primaryGradient,
                 borderRadius: BorderRadius.circular(14),
@@ -676,7 +748,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
                   Text(
                     'Scanner un produit',
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w900,
                       color: AppColors.forestGreen,
                       letterSpacing: -0.2,
@@ -686,7 +758,7 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
                   Text(
                     'Scannez votre boîte',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w500,
                       color: AppColors.textSecondary,
                     ),
@@ -707,7 +779,6 @@ class _HomePatientScreenState extends State<HomePatientScreen> {
       ),
     );
   }
-
 }
 
 class _InteractivePressCard extends StatefulWidget {
@@ -746,5 +817,3 @@ class _InteractivePressCardState extends State<_InteractivePressCard> {
     );
   }
 }
-
-

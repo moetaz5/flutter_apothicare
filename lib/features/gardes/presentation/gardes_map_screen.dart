@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -10,6 +11,7 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/models/garde_model.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/garde_provider.dart';
+import '../../../core/providers/locale_provider.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/app_toast.dart';
 import '../../../shared/widgets/app_bottom_nav_bar.dart';
@@ -24,7 +26,8 @@ class GardesMapScreen extends StatefulWidget {
   State<GardesMapScreen> createState() => _GardesMapScreenState();
 }
 
-class _GardesMapScreenState extends State<GardesMapScreen> {
+class _GardesMapScreenState extends State<GardesMapScreen> with WidgetsBindingObserver {
+  Timer? _freshnessTimer;
   final Completer<GoogleMapController> _mapController = Completer();
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounceTimer;
@@ -36,7 +39,8 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
   bool _filterVeterinaire = false;
   GardeModel? _selectedPharmacy;
   Set<Marker> _markers = {};
-  bool _hasInitialFlyDone = false;
+  LatLng? _lastGpsSortLocation;
+  bool _lastLocaleWasArabic = LocaleProvider.isArabicGlobal;
 
   LatLng _currentCameraCenter = const LatLng(34.7406, 10.7603);
   LatLng _lastSearchedCenter = const LatLng(34.7406, 10.7603);
@@ -52,14 +56,24 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await CustomMapMarkerHelper.initMarkers();
+    WidgetsBinding.instance.addObserver(this);
+    final initialPos = context.read<GardeProvider>().currentPosition;
+    if (initialPos != null && (initialPos.latitude != 0 || initialPos.longitude != 0)) {
+      final initLatLng = LatLng(initialPos.latitude, initialPos.longitude);
+      _currentUserGpsLocation = initLatLng;
+      _currentCameraCenter = initLatLng;
+      _lastSearchedCenter = initLatLng;
+    }
+    // Vérifie régulièrement la fraîcheur des gardes tant que la carte est ouverte
+    _freshnessTimer = Timer.periodic(const Duration(minutes: 1), (_) => _refreshIfStale());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _initLocationAndClosestPharmacies();
     });
   }
 
   Future<void> _initLocationAndClosestPharmacies() async {
+    unawaited(_hidePharmacyInfoWindow(_selectedPharmacy));
     setState(() {
       _isInitialLocating = true;
       _isAreaSearchActive = false;
@@ -73,12 +87,11 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
     final provider = context.read<GardeProvider>();
     provider.setSearchQuery('');
 
-    // Start loading pharmacies in parallel if not loaded yet
-    final fetchFuture = provider.allGardes.isEmpty
-        ? provider.fetchGardes()
-        : Future.value();
+    // Lancer chargement des marqueurs, API gardes et localisation en parallèle
+    final markersFuture = CustomMapMarkerHelper.initMarkers();
+    final fetchFuture = provider.fetchGardes(fetchLocation: false);
 
-    Position? userPos;
+    Position? userPos = provider.currentPosition;
     bool hasPerm = false;
 
     try {
@@ -89,17 +102,45 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
       hasPerm = permission == LocationPermission.always || permission == LocationPermission.whileInUse;
 
       if (hasPerm) {
-        // 1. Fast: try last known position first
-        userPos = await Geolocator.getLastKnownPosition();
+        // 1. Rapide : utiliser immédiatement la dernière position connue
+        final lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null && (lastKnown.latitude != 0 || lastKnown.longitude != 0)) {
+          userPos = lastKnown;
+        }
 
-        // 2. Fresh: fetch current position with timeout
-        try {
-          final fresh = await Geolocator.getCurrentPosition(
-            desiredAccuracy: LocationAccuracy.high,
-            timeLimit: const Duration(milliseconds: 3500),
-          );
-          userPos = fresh;
-        } catch (_) {}
+        // 2. N'attendre le fix GPS que s'il n'y a aucune position en cache ;
+        //    sinon rafraîchir le GPS précis en arrière-plan sans bloquer l'écran.
+        if (userPos == null) {
+          try {
+            userPos = await Geolocator.getCurrentPosition(
+              desiredAccuracy: LocationAccuracy.medium,
+              timeLimit: const Duration(milliseconds: 1800),
+            );
+          } catch (_) {}
+        } else {
+          unawaited(() async {
+            try {
+              final fresh = await Geolocator.getCurrentPosition(
+                desiredAccuracy: LocationAccuracy.high,
+                timeLimit: const Duration(seconds: 4),
+              );
+              if (!mounted || (fresh.latitude == 0 && fresh.longitude == 0)) return;
+              final newPos = LatLng(fresh.latitude, fresh.longitude);
+              final prev = _currentUserGpsLocation;
+              _currentUserGpsLocation = newPos;
+              if (!_isAreaSearchActive &&
+                  (prev == null ||
+                      _calculateDistanceKm(prev.latitude, prev.longitude, newPos.latitude, newPos.longitude) > 0.08)) {
+                _currentCameraCenter = newPos;
+                _lastSearchedCenter = newPos;
+                _lastGpsSortLocation = newPos;
+                provider.resetToProximity(limit: 20, position: fresh);
+                _buildMarkers(provider.gardes, isProximityOnly: true);
+                _animateToLocation(newPos.latitude, newPos.longitude, zoom: 13.5);
+              }
+            } catch (_) {}
+          }());
+        }
       }
     } catch (_) {}
 
@@ -109,13 +150,13 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
       _hasLocationPermission = hasPerm;
     });
 
-    // Start live GPS tracking stream
+    // Live GPS tracking stream avec distanceFilter 15 m pour éviter les rebuilds sur bruit GPS
     if (hasPerm) {
       _userGpsStreamSub?.cancel();
       _userGpsStreamSub = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
-          distanceFilter: 3,
+          distanceFilter: 15,
         ),
       ).listen((pos) {
         if (!mounted) return;
@@ -125,18 +166,32 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
 
         if (wasNull) {
           _currentCameraCenter = newPos;
-          provider.resetToProximity(limit: 20, position: pos);
+          _lastSearchedCenter = newPos;
+          _lastGpsSortLocation = newPos;
+          provider.resetToProximity(position: pos);
           _buildMarkers(provider.gardes, isProximityOnly: true);
-          _animateToLocation(newPos.latitude, newPos.longitude, zoom: 15.5);
+          _animateToLocation(newPos.latitude, newPos.longitude, zoom: 13.5);
+          setState(() {});
+        } else if (!_isAreaSearchActive &&
+            (_lastGpsSortLocation == null ||
+                _calculateDistanceKm(
+                      _lastGpsSortLocation!.latitude,
+                      _lastGpsSortLocation!.longitude,
+                      newPos.latitude,
+                      newPos.longitude,
+                    ) >=
+                    0.1)) {
+          _lastGpsSortLocation = newPos;
+          provider.resetToProximity(position: pos);
+          _buildMarkers(provider.gardes, isProximityOnly: true);
         } else {
-          _buildMarkers(provider.gardes);
+          _updateUserDotMarkerOnly(newPos);
         }
-        setState(() {});
       });
     }
 
-    // Wait for pharmacies to be loaded
-    await fetchFuture;
+    // Attendre uniquement que les marqueurs et la liste API soient prêts
+    await Future.wait([markersFuture, fetchFuture]);
     if (!mounted) return;
 
     LatLng targetCenter = _tunisiaDefaultLocation;
@@ -150,36 +205,67 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
 
     _currentCameraCenter = targetCenter;
     _lastSearchedCenter = targetCenter;
+    _lastGpsSortLocation = targetCenter;
 
-    // Reset and compute the 20 closest pharmacies to the user
-    provider.resetToProximity(limit: 20, position: userPos);
+    // Reset and compute closest pharmacies to the user
+    provider.resetToProximity(position: userPos);
 
     if (!mounted) return;
 
     _buildMarkers(provider.gardes, isProximityOnly: true);
 
-    try {
-      final controller = await _mapController.future;
-      await controller.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(
-            target: targetCenter,
-            zoom: 15.5,
-          ),
-        ),
-      );
-    } catch (_) {}
+    setState(() {
+      _isInitialLocating = false;
+      if (provider.isOfflineData && provider.allGardes.isNotEmpty) {
+        _isListView = true;
+      }
+    });
 
-    if (mounted) {
+    // Saut instantané de la caméra sans bloquer l'affichage
+    unawaited(() async {
+      try {
+        final controller = await _mapController.future;
+        await controller.moveCamera(
+          CameraUpdate.newCameraPosition(
+            CameraPosition(
+              target: targetCenter,
+              zoom: 13.5,
+            ),
+          ),
+        );
+      } catch (_) {}
+    }());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Retour au premier plan après un long moment en arrière-plan
+    if (state == AppLifecycleState.resumed) _refreshIfStale();
+  }
+
+  Future<void> _refreshIfStale() async {
+    if (!mounted) return;
+    final provider = context.read<GardeProvider>();
+    if (!provider.isStale || provider.isLoading) return;
+    final wasSearch = _isAreaSearchActive;
+    await provider.fetchGardes();
+    if (!mounted) return;
+    if (wasSearch) {
       setState(() {
-        _isInitialLocating = false;
-        _hasInitialFlyDone = true;
+        _isAreaSearchActive = false;
+        _showSearchThisAreaButton = false;
       });
     }
+    // Position courante deja memorisee par le provider
+    provider.resetToProximity();
+    _buildMarkers(provider.gardes, isProximityOnly: true);
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _freshnessTimer?.cancel();
     _debounceTimer?.cancel();
     _searchController.dispose();
     _userGpsStreamSub?.cancel();
@@ -188,6 +274,22 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
 
   void _syncMarkersAndLocation(GardeProvider provider) {
     _buildMarkers(provider.gardes, isProximityOnly: !_isAreaSearchActive);
+  }
+
+  void _triggerServiceEnrichmentIfNeeded(GardeProvider provider) {
+    if (!(_filterInjection || _filterVeterinaire) || !provider.hasUnenrichedGardes) {
+      return;
+    }
+    unawaited(
+      provider.enrichServicesForGardes(
+        onBatchCompleted: () {
+          if (!mounted) return;
+          _buildMarkers(
+            (_filterInjection || _filterVeterinaire) ? provider.allGardes : provider.gardes,
+          );
+        },
+      ),
+    );
   }
 
   void _onSearchChanged(String val) {
@@ -271,6 +373,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
       _buildMarkers(provider.gardes, isProximityOnly: false);
 
       if (mounted) {
+        unawaited(_hidePharmacyInfoWindow(_selectedPharmacy));
         setState(() {
           _showSearchThisAreaButton = false;
           _selectedPharmacy = null;
@@ -282,6 +385,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
       _buildMarkers(provider.gardes, isProximityOnly: false);
 
       if (mounted) {
+        unawaited(_hidePharmacyInfoWindow(_selectedPharmacy));
         setState(() {
           _showSearchThisAreaButton = false;
           _selectedPharmacy = null;
@@ -291,16 +395,42 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
   }
 
   double _calculateDistanceKm(double lat1, double lon1, double lat2, double lon2) {
+    const double p = 0.017453292519943295;
+    final double a = 0.5 -
+        math.cos((lat2 - lat1) * p) / 2 +
+        math.cos(lat1 * p) * math.cos(lat2 * p) * (1 - math.cos((lon2 - lon1) * p)) / 2;
+    return 12742 * math.asin(math.sqrt(a > 0 ? a : 0));
+  }
+
+  void _updateUserDotMarkerOnly(LatLng newPos) {
+    if (CustomMapMarkerHelper.userLocationMarker == null) return;
+    final updated = Set<Marker>.of(_markers)
+      ..removeWhere((m) => m.markerId.value == 'live_user_blue_dot')
+      ..add(
+        Marker(
+          markerId: const MarkerId('live_user_blue_dot'),
+          position: newPos,
+          icon: CustomMapMarkerHelper.userLocationMarker!,
+          anchor: const Offset(0.5, 0.5),
+          zIndexInt: 9999,
+          flat: true,
+          infoWindow: const InfoWindow(title: 'Votre position'),
+        ),
+      );
+    setState(() {
+      _markers = updated;
+    });
+  }
+
+  MarkerId _markerIdFor(GardeModel ph) =>
+      MarkerId(ph.id?.toString() ?? '${ph.lat}_${ph.lng}');
+
+  Future<void> _hidePharmacyInfoWindow(GardeModel? ph) async {
+    if (ph == null || !_mapController.isCompleted) return;
     try {
-      final meters = Geolocator.distanceBetween(lat1, lon1, lat2, lon2);
-      return meters / 1000.0;
-    } catch (_) {
-      const double p = 0.017453292519943295;
-      final double a = 0.5 -
-          math.cos((lat2 - lat1) * p) / 2 +
-          math.cos(lat1 * p) * math.cos(lat2 * p) * (1 - math.cos((lon2 - lon1) * p)) / 2;
-      return 12742 * math.asin(math.sqrt(a > 0 ? a : 0));
-    }
+      final controller = await _mapController.future;
+      await controller.hideMarkerInfoWindow(_markerIdFor(ph));
+    } catch (_) {}
   }
 
   void _buildMarkers(List<GardeModel> pharmacies, {bool? isProximityOnly}) {
@@ -349,6 +479,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
     if (_selectedPharmacy != null) {
       final stillVisible = activeFiltered.any((p) => p.id == _selectedPharmacy!.id);
       if (!stillVisible) {
+        unawaited(_hidePharmacyInfoWindow(_selectedPharmacy));
         _selectedPharmacy = null;
       } else if (_selectedPharmacy!.lat != null && _selectedPharmacy!.lng != null) {
         final selectedIndex = activeFiltered.indexWhere((p) => p.id == _selectedPharmacy!.id);
@@ -378,20 +509,33 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
 
         newMarkers.add(
           Marker(
-            markerId: MarkerId(ph.id?.toString() ?? '${ph.lat}_${ph.lng}'),
+            markerId: _markerIdFor(ph),
             position: LatLng(ph.lat!, ph.lng!),
             icon: icon,
             infoWindow: InfoWindow(
-              title: ph.nomPharmacie ?? 'Pharmacie',
-              snippet: '${ph.typeGarde ?? "Garde"} • ${ph.adresse ?? ""}',
+              title: ph.nomPharmacie ?? AppTranslations.tr('Pharmacie'),
+              snippet: '${AppTranslations.tr(ph.typeGarde ?? "Garde")} • ${ph.adresse ?? ""}',
             ),
-            onTap: () {
+            onTap: () async {
               FocusScope.of(context).unfocus();
               setState(() {
                 _selectedPharmacy = ph;
               });
-              _buildMarkers(context.read<GardeProvider>().gardes);
+              final prov = context.read<GardeProvider>();
+              _buildMarkers(prov.gardes);
               _animateToLocation(ph.lat!, ph.lng!, zoom: 15.5);
+              if (!ph.detailsLoaded ||
+                  (LocaleProvider.isArabicGlobal &&
+                      (ph.nomPharmacieAr == null || ph.adresseAr == null)) ||
+                  (ph.tel == null || ph.tel!.isEmpty)) {
+                final enriched = await prov.enrichGardeWithDetails(ph);
+                if (mounted && _selectedPharmacy?.id == ph.id) {
+                  setState(() {
+                    _selectedPharmacy = enriched;
+                  });
+                  _buildMarkers(prov.gardes);
+                }
+              }
             },
           ),
         );
@@ -473,6 +617,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
 
       _currentCameraCenter = targetPos;
       if (mounted) {
+        unawaited(_hidePharmacyInfoWindow(_selectedPharmacy));
         setState(() {
           _isAreaSearchActive = false;
           _showSearchThisAreaButton = false;
@@ -487,7 +632,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
         CameraUpdate.newCameraPosition(
           CameraPosition(
             target: targetPos,
-            zoom: 16.5,
+            zoom: 14.0,
             tilt: 0,
             bearing: 0,
           ),
@@ -536,33 +681,14 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
 
   void _onBottomNavTapped(int index) {
     final user = context.read<AuthProvider>().currentUser;
-    final int roleId = user?.idRole ?? 0;
-    final bool isPharmacien = user?.isPharmacien == true ||
-        user?.isJeunePharmacie == true ||
-        roleId == 2 ||
-        roleId == 4 ||
-        roleId == 7 ||
-        roleId == 8;
-    final bool isAdmin = user?.isAdmin == true || roleId == 1;
+
 
     if (index == 0) {
-      if (isAdmin) {
-        Navigator.pushReplacementNamed(context, AppRoutes.homeAdmin);
-      } else if (isPharmacien) {
-        Navigator.pushReplacementNamed(context, AppRoutes.homePharmacien);
-      } else {
-        Navigator.pushReplacementNamed(context, AppRoutes.homePatient);
-      }
+      Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePatient);
     } else if (index == 1) {
       Navigator.pushReplacementNamed(context, AppRoutes.actualites);
     } else if (index == 2) {
-      if (isAdmin) {
-        Navigator.pushReplacementNamed(context, AppRoutes.adminProfile);
-      } else if (isPharmacien) {
-        Navigator.pushReplacementNamed(context, AppRoutes.pharmacienProfile);
-      } else {
-        Navigator.pushReplacementNamed(context, AppRoutes.profile);
-      }
+      Navigator.pushReplacementNamed(context, user?.profileRoute ?? AppRoutes.profile);
     } else if (index == 3) {
       _showLogoutDialog();
     }
@@ -604,6 +730,21 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<GardeProvider>();
+    final isAr = context.watch<LocaleProvider>().isArabic;
+    if (isAr && !_lastLocaleWasArabic) {
+      _lastLocaleWasArabic = true;
+      Future.microtask(() => provider.enrichVisibleGardes());
+    } else if (!isAr && _lastLocaleWasArabic) {
+      _lastLocaleWasArabic = false;
+    }
+    if (_selectedPharmacy?.id != null) {
+      for (final g in provider.gardes) {
+        if (g.id == _selectedPharmacy!.id) {
+          _selectedPharmacy = g;
+          break;
+        }
+      }
+    }
     final topPadding = MediaQuery.of(context).padding.top;
     final isAuth = context.watch<AuthProvider>().isAuthenticated;
     final bottomInset = isAuth ? 0.0 : MediaQuery.of(context).padding.bottom;
@@ -626,7 +767,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                 child: GoogleMap(
                   initialCameraPosition: CameraPosition(
                     target: initialTarget,
-                    zoom: 15.0,
+                    zoom: 13.5,
                   ),
                   mapType: _isSatellite ? MapType.hybrid : MapType.normal,
                   myLocationEnabled: _hasLocationPermission,
@@ -642,9 +783,12 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                   },
                   onCameraMove: _onCameraMove,
                   onCameraIdle: _onCameraIdle,
-                  onTap: (pos) {
+                  onTap: (pos) async {
                     FocusScope.of(context).unfocus();
                     if (_selectedPharmacy != null) {
+                      final prevSelected = _selectedPharmacy;
+                      await _hidePharmacyInfoWindow(prevSelected);
+                      if (!mounted) return;
                       setState(() {
                         _selectedPharmacy = null;
                       });
@@ -656,11 +800,11 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                       _mapController.complete(controller);
                     }
                     if (_currentUserGpsLocation != null) {
-                      controller.animateCamera(
+                      controller.moveCamera(
                         CameraUpdate.newCameraPosition(
                           CameraPosition(
                             target: _currentUserGpsLocation!,
-                            zoom: 15.5,
+                            zoom: 13.5,
                           ),
                         ),
                       );
@@ -723,50 +867,6 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
             ),
           ),
 
-          // ─── FLOATING "RECHERCHER DANS CETTE ZONE" BUTTON ───
-          if (!_isListView && _showSearchThisAreaButton)
-            Positioned(
-              top: topPadding + 112,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Material(
-                  color: Colors.transparent,
-                  elevation: 6,
-                  shadowColor: Colors.black.withValues(alpha: 0.25),
-                  borderRadius: BorderRadius.circular(30),
-                  child: InkWell(
-                    onTap: _searchInThisArea,
-                    borderRadius: BorderRadius.circular(30),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(30),
-                        border: Border.all(color: AppColors.primaryGreen, width: 1.5),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.search, size: 15, color: AppColors.primaryGreen),
-                          SizedBox(width: 8),
-                          Text(
-                            'Rechercher dans cette zone',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.forestGreen,
-                              letterSpacing: -0.2,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
           // ─── USER LOCATION BUTTON (Bottom Left) ───
           if (!_isListView)
             Positioned(
@@ -790,7 +890,15 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
               left: 14,
               right: 14,
               child: RepaintBoundary(
-                child: _buildSelectedPharmacyCard(_selectedPharmacy!),
+                child: _buildSelectedPharmacyCard(
+                  provider.allGardes.firstWhere(
+                    (g) => g.id == _selectedPharmacy!.id,
+                    orElse: () => provider.gardes.firstWhere(
+                      (g) => g.id == _selectedPharmacy!.id,
+                      orElse: () => _selectedPharmacy!,
+                    ),
+                  ),
+                ),
               ),
             ),
 
@@ -877,23 +985,12 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                   Navigator.pop(context);
                 } else {
                   final user = context.read<AuthProvider>().currentUser;
-                  final int roleId = user?.idRole ?? 0;
-                  final bool isPharmacien = user?.isPharmacien == true ||
-                      user?.isJeunePharmacie == true ||
-                      roleId == 2 ||
-                      roleId == 4 ||
-                      roleId == 7 ||
-                      roleId == 8;
-                  final bool isAdmin = user?.isAdmin == true || roleId == 1;
+
 
                   if (!isAuth) {
                     Navigator.pushReplacementNamed(context, AppRoutes.signIn);
-                  } else if (isAdmin) {
-                    Navigator.pushReplacementNamed(context, AppRoutes.homeAdmin);
-                  } else if (isPharmacien) {
-                    Navigator.pushReplacementNamed(context, AppRoutes.homePharmacien);
                   } else {
-                    Navigator.pushReplacementNamed(context, AppRoutes.homePatient);
+                    Navigator.pushReplacementNamed(context, user?.homeRoute ?? AppRoutes.homePatient);
                   }
                 }
               },
@@ -960,7 +1057,9 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                     Flexible(
                       child: Text(
                         (_filterInjection || _filterVeterinaire)
-                            ? '${_getFilteredCount(provider)} avec ce service'
+                            ? (_isAreaSearchActive
+                                ? '${_getFilteredCount(provider)} dans cette zone'
+                                : '${_getFilteredCount(provider)} avec ce service')
                             : (_isAreaSearchActive
                                 ? '${_getFilteredCount(provider)} dans cette zone'
                                 : '${_getFilteredCount(provider)} à proximité'),
@@ -992,7 +1091,12 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                     await provider.fetchGardes(forceRefresh: true);
                     if (!mounted) return;
                     _buildMarkers(provider.gardes, isProximityOnly: true);
-                    AppToast.showSuccess('Pharmacies de garde actualisées', context);
+                    if (provider.isOfflineData) {
+                      setState(() => _isListView = true);
+                      AppToast.showInfo('Mode hors-ligne : données en cache affichées', context);
+                    } else {
+                      AppToast.showSuccess('Pharmacies de garde actualisées', context);
+                    }
                   },
                   borderRadius: BorderRadius.circular(30),
                   child: Container(
@@ -1043,6 +1147,45 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
             ),
           ],
         ),
+        if (provider.isOfflineData) ...[
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFF59E0B), width: 1),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.06),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                const Icon(LucideIcons.wifiOff, size: 14, color: Color(0xFFB45309)),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    provider.cachedAt != null
+                        ? 'Mode hors-ligne • Données du ${provider.cachedAt!.day.toString().padLeft(2, '0')}/${provider.cachedAt!.month.toString().padLeft(2, '0')} à ${provider.cachedAt!.hour.toString().padLeft(2, '0')}:${provider.cachedAt!.minute.toString().padLeft(2, '0')}'
+                        : 'Mode hors-ligne • Données en cache',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFB45309),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
 
         // Search Bar with Service Filters on the right
@@ -1069,7 +1212,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                   onChanged: _onSearchChanged,
                   onSubmitted: _onSearchSubmitted,
                   textInputAction: TextInputAction.search,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     isDense: true,
                     hintText: 'Rechercher pharmacie…',
                     hintStyle: TextStyle(fontSize: 12.0, color: AppColors.textMuted),
@@ -1115,6 +1258,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                   });
                   final prov = context.read<GardeProvider>();
                   _buildMarkers(_filterInjection ? prov.allGardes : prov.gardes);
+                  _triggerServiceEnrichmentIfNeeded(prov);
                 },
               ),
               const SizedBox(width: 4),
@@ -1131,6 +1275,7 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
                   });
                   final prov = context.read<GardeProvider>();
                   _buildMarkers(_filterVeterinaire ? prov.allGardes : prov.gardes);
+                  _triggerServiceEnrichmentIfNeeded(prov);
                 },
               ),
             ],
@@ -1255,7 +1400,9 @@ class _GardesMapScreenState extends State<GardesMapScreen> {
               ),
               // Close card button
               InkWell(
-                onTap: () {
+                onTap: () async {
+                  await _hidePharmacyInfoWindow(ph);
+                  if (!mounted) return;
                   setState(() => _selectedPharmacy = null);
                   _buildMarkers(context.read<GardeProvider>().gardes);
                 },

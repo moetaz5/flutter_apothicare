@@ -1,10 +1,12 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/auth_provider.dart';
+import '../../../core/providers/locale_provider.dart';
 import '../../../core/providers/patient_provider.dart';
 import '../../../core/providers/traitement_provider.dart';
 import '../../../core/routes/app_routes.dart';
@@ -115,6 +117,16 @@ class _QuizScreenState extends State<QuizScreen> {
       return _traitement!['questions'] as List;
     }
     return [];
+  }
+
+  String _getLocalizedText(dynamic item, bool isArabic, {String key = 'texte', String fallback = ''}) {
+    if (item is! Map) return fallback;
+    if (isArabic) {
+      final ar = (item['${key}_ar'] ?? item['texte_ar'] ?? item['text_ar'])?.toString().trim() ?? '';
+      if (ar.isNotEmpty) return ar;
+    }
+    final fr = item[key]?.toString().trim() ?? '';
+    return fr.isNotEmpty ? fr : fallback;
   }
 
   void _handleNext() {
@@ -322,6 +334,7 @@ class _QuizScreenState extends State<QuizScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final isArabic = context.watch<LocaleProvider>().isArabic;
     final topPadding = MediaQuery.of(context).padding.top;
     final questions = _questions;
 
@@ -587,7 +600,7 @@ class _QuizScreenState extends State<QuizScreen> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Retour aux traitements Button
+  // Section
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
@@ -648,7 +661,7 @@ class _QuizScreenState extends State<QuizScreen> {
                 children: [
                   // Retour button
                   Align(
-                    alignment: Alignment.topLeft,
+                    alignment: AlignmentDirectional.topStart,
                     child: InkWell(
                       onTap: _confirmLeave,
                       borderRadius: BorderRadius.circular(30),
@@ -716,7 +729,12 @@ class _QuizScreenState extends State<QuizScreen> {
 
                   // Subtitle
                   Text(
-                    _traitement?['nom']?.toString() ?? 'Éducation thérapeutique',
+                    _getLocalizedText(
+                      _traitement,
+                      isArabic,
+                      key: 'nom',
+                      fallback: 'Éducation thérapeutique',
+                    ),
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Color(0xFF4B6A3A),
@@ -880,7 +898,7 @@ class _QuizScreenState extends State<QuizScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      questions[_currentQuestion]['texte']?.toString() ?? '',
+                                      _getLocalizedText(questions[_currentQuestion], isArabic),
                                       style: const TextStyle(
                                         fontSize: 16,
                                         fontWeight: FontWeight.w800,
@@ -954,7 +972,7 @@ class _QuizScreenState extends State<QuizScreen> {
                                                   const SizedBox(width: 12),
                                                   Expanded(
                                                     child: Text(
-                                                      rep['texte']?.toString() ?? '',
+                                                      _getLocalizedText(rep, isArabic),
                                                       style: TextStyle(
                                                         fontSize: 14,
                                                         fontWeight: FontWeight.w600,

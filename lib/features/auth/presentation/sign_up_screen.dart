@@ -1,4 +1,7 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
+import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -6,7 +9,9 @@ import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/admin_provider.dart';
 import '../../../core/providers/auth_provider.dart';
+import '../../../core/services/google_oauth_service.dart';
 import '../../../core/utils/app_toast.dart';
+import '../../../shared/widgets/language_switcher_button.dart';
 
 class SignUpScreen extends StatefulWidget {
   const SignUpScreen({super.key});
@@ -31,6 +36,91 @@ class _SignUpScreenState extends State<SignUpScreen> {
   bool _captchaChecked = false;
   bool _captchaLoading = false;
   bool _acceptedTerms = false;
+  // 'idle' | 'selecting' | 'fetching' (Identique React SignUp.jsx)
+  String _googlePhase = 'idle';
+  bool get _isGoogleSelecting => _googlePhase == 'selecting';
+  bool get _isGoogleFetching => _googlePhase == 'fetching';
+
+  String _applePhase = 'idle';
+  bool get _isAppleSelecting => _applePhase == 'selecting';
+  bool get _isAppleFetching => _applePhase == 'fetching';
+  bool _showQuickSignUp = false;
+
+  Future<void> _handleAppleSignUp() async {
+    if (_applePhase != 'idle') return;
+    FocusScope.of(context).unfocus();
+
+    setState(() => _applePhase = 'selecting');
+    final result = await GoogleOAuthService.selectAppleAccount(context);
+    if (!mounted) return;
+
+    if (result == null) {
+      setState(() => _applePhase = 'idle');
+      return;
+    }
+
+    if (result.errorMessage != null && result.errorMessage!.isNotEmpty) {
+      setState(() => _applePhase = 'idle');
+      AppToast.showError(result.errorMessage!, context);
+      return;
+    }
+
+    setState(() => _applePhase = 'fetching');
+    if (result.fullName.isNotEmpty) {
+      _nomController.text = result.fullName;
+    }
+    if (result.email.isNotEmpty) {
+      _emailController.text = result.email;
+    }
+    setState(() => _applePhase = 'idle');
+
+    if (result.fullName.isNotEmpty || result.email.isNotEmpty) {
+      AppToast.showSuccess(
+        'Informations iCloud récupérées. Veuillez compléter les champs restants.',
+        context,
+      );
+    } else {
+      AppToast.showError(
+        "Apple n'a pas partagé vos informations. Dans Réglages iPhone → Compte Apple → Connexion avec Apple → Apothicare, appuyez sur « Arrêter d'utiliser l'identifiant Apple », puis réessayez.",
+        context,
+      );
+    }
+  }
+
+  Future<void> _handleGoogleSignUp() async {
+    if (_googlePhase != 'idle') return;
+    FocusScope.of(context).unfocus();
+
+    setState(() => _googlePhase = 'selecting');
+    final result = await GoogleOAuthService.selectAccount(context);
+    if (!mounted) return;
+
+    if (result == null) {
+      setState(() => _googlePhase = 'idle');
+      return;
+    }
+
+    setState(() => _googlePhase = 'fetching');
+    if (result.fullName.isNotEmpty) {
+      _nomController.text = result.fullName;
+    }
+    if (result.email.isNotEmpty) {
+      _emailController.text = result.email;
+    }
+    setState(() => _googlePhase = 'idle');
+
+    if (result.fullName.isNotEmpty || result.email.isNotEmpty) {
+      AppToast.showSuccess(
+        'Informations Google récupérées. Veuillez compléter les champs restants.',
+        context,
+      );
+    } else {
+      AppToast.showError(
+        'Impossible de récupérer les informations du compte Google.',
+        context,
+      );
+    }
+  }
 
   // Fallback default list of Tunisian Gouvernorats
   final List<Map<String, dynamic>> _defaultGouvernorats = const [
@@ -286,14 +376,19 @@ class _SignUpScreenState extends State<SignUpScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Conditions d\'utilisation — Apothicare',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF163820),
+                  const Expanded(
+                    child: Text(
+                      'Conditions d\'utilisation — Apothicare',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF163820),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  const SizedBox(width: 8),
                   IconButton(
                     icon: const Icon(LucideIcons.x, size: 20),
                     onPressed: () => Navigator.pop(ctx),
@@ -318,11 +413,11 @@ class _SignUpScreenState extends State<SignUpScreen> {
                     ),
                     const SizedBox(height: 14),
                     _buildModalSectionTitle('1. Collecte et utilisation des données personnelles'),
-                    _buildModalBullet('L\'application peut collecter des informations vous concernant, incluant votre nom, prénom, identifiant santé, gouvernorat.'),
+                    _buildModalBullet('L\'application peut collecter des informations vous concernant, incluant votre nom, prénom, identifiant, gouvernorat.'),
                     _buildModalBullet('Ces données sont utilisées pour vous fournir les fonctionnalités de l\'application, notamment : consultation des pharmacies de garde, notifications et statistiques.'),
                     const SizedBox(height: 14),
-                    _buildModalSectionTitle('2. Données de santé'),
-                    _buildModalBullet('Certaines données sensibles liées à la santé peuvent être traitées uniquement si elles sont nécessaires au bon fonctionnement (ex. Historique médicamenteuse).'),
+                    _buildModalSectionTitle('2. Confidentialité des données'),
+                    _buildModalBullet('Les informations de votre profil sont traitées uniquement lorsqu\'elles sont nécessaires au bon fonctionnement des services proposés.'),
                     _buildModalBullet('Ces données sont strictement protégées et ne sont accessibles qu\'aux personnes autorisées.'),
                     const SizedBox(height: 14),
                     _buildModalSectionTitle('3. Localisation'),
@@ -398,7 +493,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
 
   Widget _buildModalBullet(String text) {
     return Padding(
-      padding: const EdgeInsets.only(left: 10, bottom: 4),
+      padding: const EdgeInsetsDirectional.only(start: 10, bottom: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -592,6 +687,10 @@ class _SignUpScreenState extends State<SignUpScreen> {
                         padding: const EdgeInsets.only(top: 18, bottom: 20, left: 20, right: 20),
                         child: Column(
                           children: [
+                            const Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: LanguageSwitcherButton(compact: true),
+                            ),
                             Container(
                               width: 68,
                               height: 68,
@@ -788,7 +887,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                           width: double.infinity,
                           height: 50,
                           child: ElevatedButton(
-                            onPressed: auth.isLoading ? null : _handleRegister,
+                            onPressed: (auth.isLoading || _isGoogleFetching) ? null : _handleRegister,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: AppColors.primaryGreen,
                               foregroundColor: Colors.white,
@@ -812,6 +911,57 @@ class _SignUpScreenState extends State<SignUpScreen> {
                                 : const Text("S'inscrire", style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                           ),
                         ),
+                        const SizedBox(height: 12),
+
+                        // ─── Boutons d'inscription sociale :
+                        // - Android : Google uniquement (pas d'iCloud)
+                        // - iOS : bouton Inscription rapide révélant Google + iCloud ───
+                        if (kIsWeb || !Platform.isIOS) ...[
+                          GoogleAuthButton(
+                            label: "S'inscrire avec Google",
+                            loadingLabel: _isGoogleFetching
+                                ? 'Récupération des données...'
+                                : 'Sélection du compte Google...',
+                            isLoading: _isGoogleSelecting || _isGoogleFetching,
+                            isDisabled: auth.isLoading,
+                            onPressed: _handleGoogleSignUp,
+                          ),
+                        ] else if (!_showQuickSignUp &&
+                            !_isGoogleSelecting &&
+                            !_isGoogleFetching &&
+                            !_isAppleSelecting &&
+                            !_isAppleFetching) ...[
+                          QuickSocialConnectButton(
+                            label: 'Inscription rapide',
+                            isDisabled: auth.isLoading,
+                            onPressed: () {
+                              setState(() => _showQuickSignUp = true);
+                            },
+                          ),
+                        ] else ...[
+                          // ─── Google Sign-Up Button (Identique React SignUp.jsx) ───
+                          GoogleAuthButton(
+                            label: "S'inscrire avec Google",
+                            loadingLabel: _isGoogleFetching
+                                ? 'Récupération des données...'
+                                : 'Sélection du compte Google...',
+                            isLoading: _isGoogleSelecting || _isGoogleFetching,
+                            isDisabled: auth.isLoading || _isAppleFetching,
+                            onPressed: _handleGoogleSignUp,
+                          ),
+                          const SizedBox(height: 12),
+
+                          // ─── Apple / iCloud Sign-Up Button (Identique React SignUp.jsx) ───
+                          AppleAuthButton(
+                            label: "S'inscrire avec iCloud",
+                            loadingLabel: _isAppleFetching
+                                ? 'Récupération des données...'
+                                : 'Sélection du compte iCloud...',
+                            isLoading: _isAppleSelecting || _isAppleFetching,
+                            isDisabled: auth.isLoading || _isGoogleFetching,
+                            onPressed: _handleAppleSignUp,
+                          ),
+                        ],
                         const SizedBox(height: 16),
 
                         // ─── Footer Link: Se connecter ───
@@ -847,9 +997,9 @@ class _SignUpScreenState extends State<SignUpScreen> {
               ),
             ),
 
-            // Back button on top-left (Matches React S.btnBack: absolute top 14px, left 14px)
-            Positioned(
-              left: 14,
+            // Back button on top-start
+            PositionedDirectional(
+              start: 14,
               top: 14,
               child: InkWell(
                 onTap: () => Navigator.pop(context),
@@ -960,6 +1110,16 @@ class _SignUpScreenState extends State<SignUpScreen> {
                   keyboardType: keyboardType,
                   obscureText: obscureText,
                   maxLength: maxLength,
+                  onTap: () {
+                    if (_showQuickSignUp) {
+                      setState(() => _showQuickSignUp = false);
+                    }
+                  },
+                  onChanged: (_) {
+                    if (_showQuickSignUp) {
+                      setState(() => _showQuickSignUp = false);
+                    }
+                  },
                   style: const TextStyle(fontSize: 13.5, color: Color(0xFF1E2D5A), fontWeight: FontWeight.w500),
                   decoration: InputDecoration(
                     hintText: hint,
@@ -1213,7 +1373,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                     ),
                   ),
                   const TextSpan(
-                    text: ' d\'Apothicare, incluant le traitement des données personnelles et de santé, ainsi que l\'utilisation de la localisation lorsque l\'application est active.',
+                    text: ' d\'Apothicare, incluant le traitement des données personnelles, ainsi que l\'utilisation de la localisation lorsque l\'application est active.',
                   ),
                 ],
               ),
