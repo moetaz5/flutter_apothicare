@@ -40,10 +40,13 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
 
   final MobileScannerController _scannerController = MobileScannerController(
     autoStart: true,
+    // HD 720p (au lieu du 640x480 par défaut sur Android) : 4x plus net pour les petits QR/codes-barres pharma
+    cameraResolution: const Size(1280, 720),
+    // Zoom automatique sur les petits codes QR / codes-barres éloignés
+    autoZoom: true,
     // `unrestricted` est indispensable pour que les 2 lectures consécutives de
     // confirmation d'un code-barres 1D arrivent bien (`normal` déduplique le même code).
     detectionSpeed: DetectionSpeed.unrestricted,
-    detectionTimeoutMs: 150,
     facing: CameraFacing.back,
     returnImage: true,
     // Restreindre aux formats pharmaceutiques réels (élimine les faux positifs ITF / Codabar / Code39 sur le texte ou les rayures)
@@ -519,15 +522,39 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
     _pendingBarcodeHits = 0;
   }
 
+  /// Extrait l'EAN-13 d'un DataMatrix/QR GS1 pharmaceutique (`]d201...` ou `(01)0...`) si présent,
+  /// sinon retourne le code tel quel sans changer le comportement normal.
+  String _normalizeScannedCode(String rawCode) {
+    final trimmed = rawCode.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final cleaned = trimmed.replaceFirst(RegExp(r'^\][dCQe][0-9]'), '');
+    final gs1Match = RegExp(r'^(?:\(01\)|01)(\d{14})').firstMatch(cleaned);
+    if (gs1Match != null) {
+      final gtin14 = gs1Match.group(1)!;
+      final candidate13 = gtin14.startsWith('0') ? gtin14.substring(1) : gtin14;
+      if (candidate13.length == 13 && _hasValidEanChecksum(candidate13)) {
+        return candidate13;
+      }
+    }
+    return trimmed;
+  }
+
   /// Handle automatic barcode detection (100% unlimited, never consumes the 3/day photo scan quota)
   Future<void> _handleBarcodeDetected(String rawCode) async {
     if (_isProcessing || _isResultSheetOpen) return;
-    final cleanCode = rawCode.trim();
+    final cleanCode = _normalizeScannedCode(rawCode);
     if (cleanCode.isEmpty) return;
 
     final scanTimestamp = DateTime.now();
-    final String? captureBase64 = await _captureViewfinderBase64();
-    if (!mounted) return;
+    // Retour haptique instantané + arrêt immédiat du flux caméra pendant la requête
+    unawaited(HapticFeedback.mediumImpact());
+    unawaited(_scannerController.stop().catchError((_) {}));
+
+    // Utiliser immédiatement la dernière frame en mémoire (0 ms) sans bloquer sur toImage()
+    String? captureBase64;
+    if (_lastFrameBytes != null && _lastFrameBytes!.isNotEmpty) {
+      captureBase64 = 'data:image/jpeg;base64,${base64Encode(_lastFrameBytes!)}';
+    }
 
     _focusTimer?.cancel();
     setState(() {
@@ -535,25 +562,28 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
       _focusPointOffset = null;
     });
 
-    await _ensurePatientDataLoaded();
-    if (!mounted) return;
     final patientProvider = context.read<PatientProvider>();
     final resolvedArgs = _resolveRouteArgs();
 
-    // 1. Appel de l'API backend /patient/getProduitByCodeBarre pour récupérer le
-    // produit + le résultat d'interaction calculé côté serveur (danger / précaution / aucune)
+    // Lancer EN PARALLÈLE l'appel API /patient/getProduitByCodeBarre et le préchargement patient
+    // (au lieu d'attendre jusqu'à 6s avant même d'appeler l'API).
     Map<String, dynamic>? serverBarcodeResult;
-    try {
-      serverBarcodeResult = await patientProvider.getProduitByCodeBarre(
-        cleanCode,
-        patientId: resolvedArgs.patientId,
-      );
-    } catch (_) {}
+    await Future.wait([
+      patientProvider
+          .getProduitByCodeBarre(
+            cleanCode,
+            patientId: resolvedArgs.patientId,
+          )
+          .then((res) => serverBarcodeResult = res)
+          .catchError((_) => null),
+      _ensurePatientDataLoaded(),
+    ]);
     if (!mounted) return;
 
     Map<String, dynamic> productResult;
-    if (serverBarcodeResult != null) {
-      productResult = serverBarcodeResult;
+    final resolvedServerResult = serverBarcodeResult;
+    if (resolvedServerResult != null) {
+      productResult = resolvedServerResult;
     } else {
       // Fallback local si le serveur est injoignable
       dynamic matchedLocal = _findMedicamentByBarcode(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -36,6 +37,52 @@ class TreatmentAlarmService {
 
   static void markAlarmScreenClosed() {
     _isAlarmScreenOpen = false;
+  }
+
+  static bool _didPromptAndroidFullScreen = false;
+
+  /// Sur Android 14+ (API 34+), demande l'autorisation système « Notifications en plein écran »
+  /// indispensable pour afficher l'alarme Apothicare en plein écran lorsque l'app est fermée
+  /// ou le téléphone verrouillé.
+  static Future<void> ensureAndroidFullScreenPermission(BuildContext context) async {
+    if (kIsWeb || !Platform.isAndroid || _didPromptAndroidFullScreen) return;
+    try {
+      final canFull = await _nativeAlarmChannel.invokeMethod<bool>('canUseFullScreenIntent') ?? true;
+      if (canFull) return;
+      _didPromptAndroidFullScreen = true;
+      if (!context.mounted) return;
+      final isAr = StorageService.getLanguageCode() == 'ar';
+      final shouldOpen = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            isAr ? 'تفعيل المنبه بملء الشاشة' : 'Alarme en plein écran',
+          ),
+          content: Text(
+            isAr
+                ? 'لعرض منبه الدواء بملء الشاشة حتى عند إغلاق التطبيق أو قفل الهاتف، يرجى تفعيل خيار « الإشعارات بملء الشاشة » لتطبيق أبوتيكير.'
+                : 'Pour afficher l\'alarme de traitement en plein écran même lorsque l\'application est fermée ou le téléphone verrouillé, activez « Notifications en plein écran » pour Apothicare.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(isAr ? 'لاحقاً' : 'Plus tard'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF71A246),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(isAr ? 'تفعيل' : 'Autoriser'),
+            ),
+          ],
+        ),
+      );
+      if (shouldOpen == true) {
+        await _nativeAlarmChannel.invokeMethod('requestFullScreenIntent');
+      }
+    } catch (_) {}
   }
 
   static Future<void> playAlarmSound8s() async {
@@ -275,7 +322,13 @@ class TreatmentAlarmService {
       'updatedAt': DateTime.now().toIso8601String(),
     };
     await StorageService.saveTreatmentAlarmConfigs(uid, allConfigs);
-    await syncAllActiveTreatmentAlarms(allMedicaments, userId: uid);
+    // Planifier les notifications système immédiatement en arrière-plan
+    // afin que la popup « Alarme Apothicare » se ferme instantanément sur iOS & Android.
+    unawaited(
+      syncAllActiveTreatmentAlarms(allMedicaments, userId: uid).catchError((e) {
+        debugPrint('[TreatmentAlarm] Background sync error: $e');
+      }),
+    );
   }
 
   static NotificationDetails _buildAlarmDetails({

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart' hide Text, RichText, InputDecoration, Icon;
 import 'package:flutter_apothicare/core/localization/tr_widgets.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -1023,7 +1024,42 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
     );
     bool alarmEnabled = currentConfig.enabled;
     List<String> alarmTimes = List<String>.from(currentConfig.times);
-    bool isSaving = false;
+
+    Future<void> persistAlarmChanges({bool showToast = false}) async {
+      if (alarmEnabled && mounted) {
+        unawaited(TreatmentAlarmService.ensureAndroidFullScreenPermission(context));
+      }
+      try {
+        await TreatmentAlarmService.saveAlarmConfigForTreatment(
+          item: item,
+          enabled: alarmEnabled,
+          times: alarmTimes,
+          allMedicaments: patientProvider.medicaments,
+          userId: userId,
+        ).timeout(const Duration(seconds: 3));
+      } catch (e) {
+        debugPrint('[Observance] saveAlarmConfig error: $e');
+      }
+      if (item['id'] != null) {
+        patientProvider
+            .updateMedicamentTimes(
+              id: item['id'],
+              times: alarmTimes,
+            )
+            .catchError((_) => false);
+      }
+      if (mounted) {
+        setState(() {});
+        if (showToast) {
+          AppToast.showSuccess(
+            alarmEnabled
+                ? 'Alarme Apothicare enregistrée !'
+                : 'Alarme désactivée pour ce traitement',
+            context,
+          );
+        }
+      }
+    }
 
     await showModalBottomSheet(
       context: context,
@@ -1202,6 +1238,7 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
               }
               alarmTimes = TreatmentAlarmService.parseTimes(alarmTimes);
             });
+            await persistAlarmChanges(showToast: true);
           }
 
           return Container(
@@ -1273,7 +1310,10 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
                     Switch(
                       value: alarmEnabled,
                       activeColor: const Color(0xFF71A246),
-                      onChanged: (v) => setSheetState(() => alarmEnabled = v),
+                      onChanged: (v) async {
+                        setSheetState(() => alarmEnabled = v);
+                        await persistAlarmChanges(showToast: true);
+                      },
                     ),
                   ],
                 ),
@@ -1337,7 +1377,10 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
                             if (alarmTimes.length > 1) ...[
                               const SizedBox(width: 6),
                               InkWell(
-                                onTap: () => setSheetState(() => alarmTimes.removeAt(i)),
+                                onTap: () async {
+                                  setSheetState(() => alarmTimes.removeAt(i));
+                                  await persistAlarmChanges(showToast: true);
+                                },
                                 child: const Icon(
                                   LucideIcons.x,
                                   size: 14,
@@ -1408,51 +1451,14 @@ class _ObservanceScreenState extends State<ObservanceScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: isSaving
-                            ? null
-                            : () async {
-                                setSheetState(() => isSaving = true);
-                                await TreatmentAlarmService.saveAlarmConfigForTreatment(
-                                  item: item,
-                                  enabled: alarmEnabled,
-                                  times: alarmTimes,
-                                  allMedicaments: patientProvider.medicaments,
-                                  userId: userId,
-                                );
-                                if (item['id'] != null) {
-                                  patientProvider.updateMedicamentTimes(
-                                    id: item['id'],
-                                    times: alarmTimes,
-                                  );
-                                }
-                                if (!sheetCtx.mounted) return;
-                                Navigator.pop(sheetCtx);
-                                if (mounted) {
-                                  setState(() {});
-                                  AppToast.showSuccess(
-                                    alarmEnabled
-                                        ? 'Alarme Apothicare enregistrée !'
-                                        : 'Alarme désactivée pour ce traitement',
-                                    context,
-                                  );
-                                }
-                              },
-                        icon: isSaving
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Icon(LucideIcons.check, size: 16),
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                        icon: const Icon(LucideIcons.x, size: 16),
                         label: const Text(
-                          'Enregistrer',
+                          'Fermer',
                           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
                         ),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF71A246),
+                          backgroundColor: const Color(0xFFEF4444),
                           foregroundColor: Colors.white,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(vertical: 12),

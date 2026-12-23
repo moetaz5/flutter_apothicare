@@ -53,6 +53,12 @@ class TreatmentAlarmActivity : Activity() {
         )
 
         val alarmId = intent.getIntExtra("alarm_id", 999001)
+        // Dès que l'écran plein écran s'affiche, retirer la bannière de notification en haut
+        // pour n'afficher que le mode plein écran proprement.
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(alarmId)
+        } catch (_: Exception) {}
         val produit = intent.getStringExtra("produit") ?: "Médicament"
         val posologie = intent.getStringExtra("posologie") ?: ""
         val timeStr = intent.getStringExtra("time_str") ?: ""

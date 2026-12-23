@@ -241,39 +241,20 @@ class TreatmentAlarmReceiver : BroadcastReceiver() {
                 }
             }
 
-            // Notification normale visible dans la barre de notifications + déclenchement plein écran
-            val builder = NotificationCompat.Builder(context, CHANNEL_FS_SILENT_ID)
-                .setSmallIcon(R.mipmap.launcher_icon)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setCategory(NotificationCompat.CATEGORY_ALARM)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setAutoCancel(true)
-                .setOnlyAlertOnce(true)
-                .setColor(Color.parseColor("#71A246"))
-                .setContentIntent(fullScreenPi)
-                .setFullScreenIntent(fullScreenPi, true)
-                .addAction(
-                    0,
-                    if (isArabic) "تم التناول ✓" else "Pris ✓",
-                    takenPi
-                )
-                .addAction(
-                    0,
-                    if (isArabic) "تذكير (+10 د)" else "Rappeler (+10 min)",
-                    snoozePi
-                )
-
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(alarmId, builder.build())
 
-            try {
-                context.startActivity(activityIntent)
-            } catch (_: Exception) {
-                // Si Android bloque startActivity en arrière-plan, re-notifier sur le canal sonore (8s une fois)
-                val fallbackBuilder = NotificationCompat.Builder(context, CHANNEL_SOUND_ID)
+            // Si l'écran plein écran peut s'ouvrir directement, afficher UNIQUEMENT le mode plein écran
+            // (sans bannière de notification superposée en haut de l'écran).
+            var startedDirectly = false
+            if (forceActivityNow) {
+                try {
+                    context.startActivity(activityIntent)
+                    startedDirectly = true
+                } catch (_: Exception) {}
+            }
+
+            if (!startedDirectly) {
+                val builder = NotificationCompat.Builder(context, CHANNEL_FS_SILENT_ID)
                     .setSmallIcon(R.mipmap.launcher_icon)
                     .setContentTitle(title)
                     .setContentText(body)
@@ -286,9 +267,40 @@ class TreatmentAlarmReceiver : BroadcastReceiver() {
                     .setColor(Color.parseColor("#71A246"))
                     .setContentIntent(fullScreenPi)
                     .setFullScreenIntent(fullScreenPi, true)
-                    .addAction(0, if (isArabic) "تم التناول ✓" else "Pris ✓", takenPi)
-                    .addAction(0, if (isArabic) "تذكير (+10 د)" else "Rappeler (+10 min)", snoozePi)
-                nm.notify(alarmId, fallbackBuilder.build())
+                    .addAction(
+                        0,
+                        if (isArabic) "تم التناول ✓" else "Pris ✓",
+                        takenPi
+                    )
+                    .addAction(
+                        0,
+                        if (isArabic) "تذكير (+10 د)" else "Rappeler (+10 min)",
+                        snoozePi
+                    )
+
+                nm.notify(alarmId, builder.build())
+
+                try {
+                    context.startActivity(activityIntent)
+                } catch (_: Exception) {
+                    // Si Android bloque startActivity en arrière-plan, re-notifier sur le canal sonore (8s une fois)
+                    val fallbackBuilder = NotificationCompat.Builder(context, CHANNEL_SOUND_ID)
+                        .setSmallIcon(R.mipmap.launcher_icon)
+                        .setContentTitle(title)
+                        .setContentText(body)
+                        .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+                        .setPriority(NotificationCompat.PRIORITY_MAX)
+                        .setCategory(NotificationCompat.CATEGORY_ALARM)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setAutoCancel(true)
+                        .setOnlyAlertOnce(true)
+                        .setColor(Color.parseColor("#71A246"))
+                        .setContentIntent(fullScreenPi)
+                        .setFullScreenIntent(fullScreenPi, true)
+                        .addAction(0, if (isArabic) "تم التناول ✓" else "Pris ✓", takenPi)
+                        .addAction(0, if (isArabic) "تذكير (+10 د)" else "Rappeler (+10 min)", snoozePi)
+                    nm.notify(alarmId, fallbackBuilder.build())
+                }
             }
         }
 

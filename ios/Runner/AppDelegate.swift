@@ -26,6 +26,10 @@ import UserNotifications
   private var treatmentAlarmChannel: FlutterMethodChannel?
   private var treatmentAlarmPlayer: AVAudioPlayer?
   private var voipRegistry: PKPushRegistry?
+  private var ringCancelTimer: Timer?
+  private var activeRingingCallId: String?
+  private var activeRingingCallUuid: String?
+  private var ringCancelPollCount: Int = 0
   private let calendarSyncQueue = DispatchQueue(label: "tn.apothicare.calendarSync")
 
   override func application(
@@ -438,7 +442,74 @@ import UserNotifications
     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
   ) {
+    #if canImport(flutter_callkit_incoming)
+    let rawType = (userInfo["type"] as? String) ?? ""
+    if rawType == "call_cancel" {
+      let rawCallId = (userInfo["callId"] as? String)
+        ?? (userInfo["id"] as? String)
+        ?? self.activeRingingCallId
+        ?? ""
+      if !rawCallId.isEmpty {
+        let callUuid = toCallKitUuid(rawCallId)
+        stopRingCancelWatcher()
+        DispatchQueue.main.async {
+          SwiftFlutterCallkitIncomingPlugin.ensureSharedInstance().saveEndCall(callUuid, 2)
+        }
+      }
+    }
+    #endif
     super.application(application, didReceiveRemoteNotification: userInfo, fetchCompletionHandler: completionHandler)
+  }
+
+  private func stopRingCancelWatcher() {
+    ringCancelTimer?.invalidate()
+    ringCancelTimer = nil
+    activeRingingCallId = nil
+    activeRingingCallUuid = nil
+    ringCancelPollCount = 0
+  }
+
+  private func startRingCancelWatcher(rawCallId: String, callUuid: String, ringKey: String) {
+    stopRingCancelWatcher()
+    guard !rawCallId.isEmpty, !ringKey.isEmpty else { return }
+    activeRingingCallId = rawCallId
+    activeRingingCallUuid = callUuid
+    ringCancelPollCount = 0
+
+    let urlStr = "https://www.apothicare.tn/api/calls/\(rawCallId)/ring-status?k=\(ringKey)"
+    guard let url = URL(string: urlStr) else { return }
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.ringCancelTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        guard let self = self else { return }
+        self.ringCancelPollCount += 1
+        if self.ringCancelPollCount > 40 {
+          self.stopRingCancelWatcher()
+          return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 3.0
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+          guard let self = self, let data = data else { return }
+          guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+          let status = (json["status"] as? String) ?? ""
+          if status == "accepted" || status == "active" || status == "connecting" {
+            DispatchQueue.main.async { self.stopRingCancelWatcher() }
+            return
+          }
+          if status == "cancelled" || status == "ended" || status == "rejected" || status == "missed" || status == "failed" {
+            DispatchQueue.main.async {
+              self.stopRingCancelWatcher()
+              #if canImport(flutter_callkit_incoming)
+              SwiftFlutterCallkitIncomingPlugin.ensureSharedInstance().saveEndCall(callUuid, 2)
+              #endif
+            }
+          }
+        }.resume()
+      }
+    }
   }
 
   // MARK: - PushKit VoIP (CallKit)
@@ -515,7 +586,11 @@ import UserNotifications
     ]
     let callData = flutter_callkit_incoming.Data(args: args)
     let plugin = SwiftFlutterCallkitIncomingPlugin.ensureSharedInstance()
-    plugin.showCallkitIncoming(callData, fromPushKit: true) {
+    let ringKey = (raw["ringKey"] as? String) ?? ""
+    plugin.showCallkitIncoming(callData, fromPushKit: true) { [weak self] in
+      if !ringKey.isEmpty {
+        self?.startRingCancelWatcher(rawCallId: rawCallId, callUuid: callUuid, ringKey: ringKey)
+      }
       completion()
     }
     #else
