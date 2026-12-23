@@ -23,6 +23,8 @@ import UserNotifications
   private var authConfigChannel: FlutterMethodChannel?
   private var callAudioChannel: FlutterMethodChannel?
   private var callAudioPlayer: AVAudioPlayer?
+  private var treatmentAlarmChannel: FlutterMethodChannel?
+  private var treatmentAlarmPlayer: AVAudioPlayer?
   private var voipRegistry: PKPushRegistry?
   private let calendarSyncQueue = DispatchQueue(label: "tn.apothicare.calendarSync")
 
@@ -140,6 +142,47 @@ import UserNotifications
       }
     }
     self.callAudioChannel = audioChannel
+
+    let alarmChannel = FlutterMethodChannel(
+      name: "apothicare/treatment_alarm",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    alarmChannel.setMethodCallHandler { [weak self] (call, result) in
+      switch call.method {
+      case "playAlarmSound":
+        self?.playTreatmentAlarmSound()
+        result(true)
+      case "stopAlarmSound":
+        self?.stopTreatmentAlarmSound()
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.treatmentAlarmChannel = alarmChannel
+  }
+
+  private func playTreatmentAlarmSound() {
+    stopTreatmentAlarmSound()
+    guard let url = Bundle.main.url(forResource: "apothicare_alarm", withExtension: "wav") else {
+      return
+    }
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+      try session.setActive(true)
+      let player = try AVAudioPlayer(contentsOf: url)
+      player.numberOfLoops = 0 // Joue exactement 1 fois (8 secondes)
+      player.volume = 1.0
+      player.prepareToPlay()
+      player.play()
+      self.treatmentAlarmPlayer = player
+    } catch {}
+  }
+
+  private func stopTreatmentAlarmSound() {
+    treatmentAlarmPlayer?.stop()
+    treatmentAlarmPlayer = nil
   }
 
   private func buildToneWavData(isRingback: Bool) -> Foundation.Data {
@@ -365,6 +408,24 @@ import UserNotifications
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
+    let content = notification.request.content
+    let category = content.categoryIdentifier
+    let payloadStr = (content.userInfo["payload"] as? String) ?? ""
+    if category == "apothicare_alarm_fr" ||
+       category == "apothicare_alarm_ar" ||
+       payloadStr.contains("rappel_medicament") {
+      // En premier plan sur iOS : ouvrir directement l'écran plein écran d'alarme Apothicare
+      // avec les 2 boutons (Pris / +10 min) et la sonnerie complète de 8 secondes.
+      DispatchQueue.main.async { [weak self] in
+        self?.treatmentAlarmChannel?.invokeMethod("onAlarmFired", arguments: [
+          "payload": payloadStr,
+          "title": content.title,
+          "body": content.body,
+        ])
+      }
+      completionHandler([])
+      return
+    }
     if #available(iOS 14.0, *) {
       completionHandler([.banner, .list, .badge, .sound])
     } else {

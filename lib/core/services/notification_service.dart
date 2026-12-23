@@ -305,7 +305,7 @@ class NotificationService {
       return false;
     }
 
-    final routeType = (parsed['routeType'] ?? '').toString();
+    final routeType = (parsed['routeType'] ?? parsed['type'] ?? '').toString();
     final isMsg = _isMessageRouteType(routeType);
 
     if (isMsg &&
@@ -570,6 +570,12 @@ class NotificationService {
       FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
         final data = Map<String, dynamic>.from(message.data);
         final rawType = (data['type'] ?? 'message').toString();
+        if (rawType == 'call_invite') {
+          if (isFreshCallInvite(data)) {
+            CallService.handleForegroundCallInvitePush(data);
+          }
+          return;
+        }
         final isAppUpdate = rawType == 'app_update';
         if (!isAppUpdate) {
           final parsed = _parsePayload(_buildPayloadFromData(data));
@@ -587,6 +593,12 @@ class NotificationService {
         if (message == null) return;
         final data = Map<String, dynamic>.from(message.data);
         final rawType = (data['type'] ?? 'message').toString();
+        if (rawType == 'call_invite') {
+          if (isFreshCallInvite(data)) {
+            CallService.handleForegroundCallInvitePush(data);
+          }
+          return;
+        }
         final isAppUpdate = rawType == 'app_update';
         final payload = _buildPayloadFromData(data);
         if (!isAppUpdate) {
@@ -1194,7 +1206,7 @@ class NotificationService {
     final nav = navigatorKey?.currentState;
     if (nav == null) return;
 
-    final routeType = (parsed['routeType'] ?? '').toString();
+    final routeType = (parsed['routeType'] ?? parsed['type'] ?? '').toString();
     if (_isMessageRouteType(routeType)) {
       final senderId = _parseInt(parsed['senderId']);
       pendingOpenChatUserId = senderId;

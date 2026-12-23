@@ -6,7 +6,7 @@ import '../../../core/utils/app_toast.dart';
 
 /// Écran plein écran d'alarme Apothicare (utilisé sur iOS à l'ouverture/test
 /// de la notification d'alarme, et en fallback in-app).
-class TreatmentAlarmScreen extends StatelessWidget {
+class TreatmentAlarmScreen extends StatefulWidget {
   final String produit;
   final String posologie;
   final String timeStr;
@@ -21,9 +21,32 @@ class TreatmentAlarmScreen extends StatelessWidget {
   });
 
   @override
+  State<TreatmentAlarmScreen> createState() => _TreatmentAlarmScreenState();
+}
+
+class _TreatmentAlarmScreenState extends State<TreatmentAlarmScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // Joue la sonnerie personnalisée Apothicare pendant 8 secondes (1 seule fois)
+    TreatmentAlarmService.playAlarmSound8s();
+  }
+
+  @override
+  void dispose() {
+    TreatmentAlarmService.stopAlarmSound();
+    TreatmentAlarmService.markAlarmScreenClosed();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final bool isAr = StorageService.getLanguageCode() == 'ar';
-    final cleanPoso = posologie.trim();
+    final cleanPoso = widget.posologie.trim();
+    final produit = widget.produit;
+    final posologie = widget.posologie;
+    final timeStr = widget.timeStr;
+    final remainingDays = widget.remainingDays;
 
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
@@ -164,7 +187,10 @@ class TreatmentAlarmScreen extends StatelessWidget {
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
-                      onPressed: () => Navigator.of(context).pop(),
+                      onPressed: () {
+                        TreatmentAlarmService.stopAlarmSound();
+                        Navigator.of(context).pop();
+                      },
                       icon: const Icon(LucideIcons.check, size: 20),
                       label: Text(
                         isAr ? 'تم التناول ✓' : 'Pris ✓',
@@ -189,6 +215,7 @@ class TreatmentAlarmScreen extends StatelessWidget {
                     width: double.infinity,
                     child: OutlinedButton.icon(
                       onPressed: () async {
+                        await TreatmentAlarmService.stopAlarmSound();
                         await TreatmentAlarmService.scheduleSnooze10Min(
                           produit: produit,
                           posologie: posologie,

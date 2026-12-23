@@ -30,10 +30,70 @@ class TreatmentAlarmService {
       FlutterLocalNotificationsPlugin();
   static bool _tzInitialized = false;
   static bool _channelCreated = false;
+  static bool _iosChannelBound = false;
+  static bool _isAlarmScreenOpen = false;
   static List<dynamic> _lastKnownMedicaments = [];
+
+  static void markAlarmScreenClosed() {
+    _isAlarmScreenOpen = false;
+  }
+
+  static Future<void> playAlarmSound8s() async {
+    if (kIsWeb || !Platform.isIOS) return;
+    try {
+      await _nativeAlarmChannel.invokeMethod('playAlarmSound');
+    } catch (_) {}
+  }
+
+  static Future<void> stopAlarmSound() async {
+    if (kIsWeb || !Platform.isIOS) return;
+    try {
+      await _nativeAlarmChannel.invokeMethod('stopAlarmSound');
+    } catch (_) {}
+  }
 
   static Future<void> ensureInitialized() async {
     if (kIsWeb) return;
+    if (!_iosChannelBound && Platform.isIOS) {
+      _iosChannelBound = true;
+      _nativeAlarmChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onAlarmFired') {
+          final args = call.arguments is Map
+              ? Map<String, dynamic>.from(call.arguments as Map)
+              : <String, dynamic>{};
+          final payloadStr = (args['payload'] ?? '').toString().trim();
+          String produit = '';
+          String posologie = '';
+          String timeStr = '';
+          int? remaining;
+          if (payloadStr.startsWith('{')) {
+            try {
+              final decoded = jsonDecode(payloadStr);
+              if (decoded is Map) {
+                produit = (decoded['produit'] ?? '').toString().trim();
+                posologie = (decoded['posologie'] ?? '').toString();
+                timeStr = (decoded['time'] ?? '').toString();
+                remaining = int.tryParse(decoded['remaining']?.toString() ?? '');
+              }
+            } catch (_) {}
+          }
+          if (produit.isEmpty) {
+            produit = (args['body'] ?? 'Médicament').toString();
+          }
+          if (timeStr.isEmpty) {
+            final now = DateTime.now();
+            timeStr =
+                '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+          }
+          openInAppFullScreenAlarm(
+            produit: produit,
+            posologie: posologie,
+            timeStr: timeStr,
+            remainingDays: remaining,
+          );
+        }
+      });
+    }
     if (!_tzInitialized) {
       try {
         tz_data.initializeTimeZones();
@@ -403,6 +463,7 @@ class TreatmentAlarmService {
         );
 
         final payload = jsonEncode({
+          'routeType': 'rappel_medicament',
           'type': 'rappel_medicament',
           'user_id': uid,
           'produit': produit,
@@ -532,6 +593,18 @@ class TreatmentAlarmService {
       } catch (_) {}
     }
 
+    if (Platform.isIOS) {
+      // Sur iOS en premier plan : ouvrir directement l'écran plein écran d'alarme Apothicare
+      // avec les 2 boutons (Pris ✓ / Rappeler +10 min) et la sonnerie complète de 8 secondes.
+      openInAppFullScreenAlarm(
+        produit: produit,
+        posologie: posologie,
+        timeStr: timeStr,
+        remainingDays: remaining,
+      );
+      return;
+    }
+
     final texts = _localizedAlarmTexts(
       isAr: isAr,
       produit: produit,
@@ -549,6 +622,7 @@ class TreatmentAlarmService {
 
     final uid = StorageService.getUser()?.id;
     final payload = jsonEncode({
+      'routeType': 'rappel_medicament',
       'type': 'rappel_medicament',
       if (uid != null) 'user_id': uid,
       'produit': produit,
@@ -564,16 +638,6 @@ class TreatmentAlarmService {
       details,
       payload: payload,
     );
-
-    // Sur iOS, ouvrir également l'écran plein écran d'alarme Apothicare
-    if (Platform.isIOS) {
-      openInAppFullScreenAlarm(
-        produit: produit,
-        posologie: posologie,
-        timeStr: timeStr,
-        remainingDays: remaining,
-      );
-    }
   }
 
   static void openInAppFullScreenAlarm({
@@ -582,8 +646,10 @@ class TreatmentAlarmService {
     String timeStr = '08:00',
     int? remainingDays,
   }) {
+    if (_isAlarmScreenOpen) return;
     final nav = AppToast.navigatorKey.currentState;
     if (nav == null) return;
+    _isAlarmScreenOpen = true;
     nav.push(
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -594,7 +660,10 @@ class TreatmentAlarmService {
           remainingDays: remainingDays,
         ),
       ),
-    );
+    ).whenComplete(() {
+      _isAlarmScreenOpen = false;
+      stopAlarmSound();
+    });
   }
 
   static Future<void> scheduleSnooze10Min({
@@ -644,6 +713,7 @@ class TreatmentAlarmService {
     );
     final uid = StorageService.getUser()?.id;
     final payload = jsonEncode({
+      'routeType': 'rappel_medicament',
       'type': 'rappel_medicament',
       if (uid != null) 'user_id': uid,
       'produit': produit,

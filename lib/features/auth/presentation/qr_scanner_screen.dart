@@ -40,8 +40,10 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
 
   final MobileScannerController _scannerController = MobileScannerController(
     autoStart: true,
-    detectionSpeed: DetectionSpeed.normal,
-    detectionTimeoutMs: 120,
+    // `unrestricted` est indispensable pour que les 2 lectures consécutives de
+    // confirmation d'un code-barres 1D arrivent bien (`normal` déduplique le même code).
+    detectionSpeed: DetectionSpeed.unrestricted,
+    detectionTimeoutMs: 150,
     facing: CameraFacing.back,
     returnImage: true,
     // Restreindre aux formats pharmaceutiques réels (élimine les faux positifs ITF / Codabar / Code39 sur le texte ou les rayures)
@@ -473,26 +475,42 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
     return null;
   }
 
+  bool _hasValidEanChecksum(String digits) {
+    final len = digits.length;
+    if (len != 8 && len != 12 && len != 13) return false;
+    int sum = 0;
+    for (int i = 0; i < len - 1; i++) {
+      final d = digits.codeUnitAt(i) - 48;
+      if (d < 0 || d > 9) return false;
+      final weight = ((len - 2 - i) % 2 == 0) ? 3 : 1;
+      sum += d * weight;
+    }
+    final check = (10 - (sum % 10)) % 10;
+    return check == (digits.codeUnitAt(len - 1) - 48);
+  }
+
   bool _isPlausibleBarcode(Barcode barcode, String code) {
-    if (code.length < 8) return false;
+    if (code.isEmpty) return false;
     final fmt = barcode.format;
+    if (fmt == BarcodeFormat.qrCode || fmt == BarcodeFormat.dataMatrix) {
+      return code.length >= 3;
+    }
     if (fmt == BarcodeFormat.ean13) {
-      return RegExp(r'^\d{13}$').hasMatch(code);
+      return RegExp(r'^\d{13}$').hasMatch(code) && _hasValidEanChecksum(code);
     }
     if (fmt == BarcodeFormat.ean8) {
-      return RegExp(r'^\d{8}$').hasMatch(code);
+      return RegExp(r'^\d{8}$').hasMatch(code) && _hasValidEanChecksum(code);
     }
     if (fmt == BarcodeFormat.upcA) {
-      return RegExp(r'^\d{12}$').hasMatch(code);
+      return RegExp(r'^\d{12}$').hasMatch(code) && _hasValidEanChecksum(code);
     }
     if (fmt == BarcodeFormat.upcE) {
       return RegExp(r'^\d{6,8}$').hasMatch(code);
     }
     if (fmt == BarcodeFormat.code128) {
-      return code.length >= 8 && RegExp(r'^[A-Za-z0-9\-_.]+$').hasMatch(code);
+      return code.length >= 6 && RegExp(r'^[A-Za-z0-9\-_.]+$').hasMatch(code);
     }
-    // QR / DataMatrix
-    return code.length >= 8;
+    return code.length >= 6;
   }
 
   void _resetBarcodeCandidate() {
@@ -1815,27 +1833,45 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
                                               final barcodes = capture.barcodes;
                                               if (barcodes.isEmpty) return;
 
-                                              final barcode = barcodes.first;
-                                              final code = (barcode.rawValue ?? '').trim();
-                                              if (!_isPlausibleBarcode(barcode, code)) {
+                                              Barcode? matchedBarcode;
+                                              String matchedCode = '';
+                                              for (final b in barcodes) {
+                                                final raw = (b.rawValue ?? '').trim();
+                                                if (_isPlausibleBarcode(b, raw)) {
+                                                  matchedBarcode = b;
+                                                  matchedCode = raw;
+                                                  break;
+                                                }
+                                              }
+                                              if (matchedBarcode == null || matchedCode.isEmpty) {
                                                 return;
                                               }
 
-                                              // Exiger 2 détections identiques rapprochées (< 1.2s) pour éliminer les détections fantômes sur 1 frame
+                                              // QR Code & DataMatrix ont une correction d'erreur intégrée -> déclenchement immédiat
+                                              final is2dCode =
+                                                  matchedBarcode.format == BarcodeFormat.qrCode ||
+                                                  matchedBarcode.format == BarcodeFormat.dataMatrix;
+                                              if (is2dCode) {
+                                                _resetBarcodeCandidate();
+                                                _handleBarcodeDetected(matchedCode);
+                                                return;
+                                              }
+
+                                              // Codes-barres 1D : exiger 2 détections identiques rapprochées (< 2s) pour éliminer les faux positifs
                                               final now = DateTime.now();
-                                              if (_pendingBarcodeCandidate == code &&
+                                              if (_pendingBarcodeCandidate == matchedCode &&
                                                   _pendingBarcodeAt != null &&
-                                                  now.difference(_pendingBarcodeAt!).inMilliseconds <= 1200) {
+                                                  now.difference(_pendingBarcodeAt!).inMilliseconds <= 2000) {
                                                 _pendingBarcodeHits++;
                                               } else {
-                                                _pendingBarcodeCandidate = code;
+                                                _pendingBarcodeCandidate = matchedCode;
                                                 _pendingBarcodeAt = now;
                                                 _pendingBarcodeHits = 1;
                                               }
 
                                               if (_pendingBarcodeHits >= 2) {
                                                 _resetBarcodeCandidate();
-                                                _handleBarcodeDetected(code);
+                                                _handleBarcodeDetected(matchedCode);
                                               }
                                             },
                                           ),

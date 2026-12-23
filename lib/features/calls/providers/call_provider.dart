@@ -161,26 +161,53 @@ class CallProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> syncVoipTokenIfAvailable() async {
+  bool _voipSyncInFlight = false;
+  String? _lastSyncedVoipKey;
+
+  Future<void> syncVoipTokenIfAvailable({bool force = false}) async {
     if (kIsWeb || !Platform.isIOS) return;
+    if (_voipSyncInFlight) return;
     final token = StorageService.getToken();
     if (token == null || token.isEmpty) return;
 
+    _voipSyncInFlight = true;
     try {
-      final voipToken = await FlutterCallkitIncoming.getDevicePushTokenVoIP();
-      if (voipToken != null && voipToken.trim().isNotEmpty) {
-        await _api.registerVoipToken(voipToken.trim());
+      const delays = [0, 2, 4, 8];
+      for (final delaySec in delays) {
+        if (delaySec > 0) {
+          await Future.delayed(Duration(seconds: delaySec));
+        }
+        final currentAuth = StorageService.getToken();
+        if (currentAuth == null || currentAuth.isEmpty) return;
+        try {
+          final voipToken = await FlutterCallkitIncoming.getDevicePushTokenVoIP();
+          if (voipToken == null || voipToken.trim().isEmpty) continue;
+
+          final trimmed = voipToken.trim();
+          final key = '${currentAuth.hashCode}:$trimmed';
+          if (!force && _lastSyncedVoipKey == key) return;
+
+          await _api.registerVoipToken(trimmed);
+          _lastSyncedVoipKey = key;
+          debugPrint('[VoIP Sync] iOS VoIP token registered on server');
+          return;
+        } catch (e) {
+          debugPrint('[VoIP Sync] attempt failed: $e');
+        }
       }
-    } catch (_) {}
+    } finally {
+      _voipSyncInFlight = false;
+    }
   }
 
   Future<void> onLogin() async {
     _ws.connect();
     _ws.authenticateWithCurrentToken();
     unawaited(NotificationService.syncFcmToken(ApiClient(), force: true));
-    await syncVoipTokenIfAvailable();
+    unawaited(syncVoipTokenIfAvailable(force: true));
     await checkPendingIncomingOrAcceptedCall();
     _startIdlePoll();
+    unawaited(ensureCallPermissionsReady(promptFullScreenIfMissing: true));
   }
 
   Future<void> onLogout() async {
@@ -212,8 +239,9 @@ class CallProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (state != AppLifecycleState.resumed) return;
     final token = StorageService.getToken();
     if (token == null || token.isEmpty) return;
-    // Garantit que le serveur possède toujours le jeton FCM actuel (appels app fermée)
+    // Garantit que le serveur possède toujours le jeton FCM & VoIP actuel (appels app fermée)
     unawaited(NotificationService.syncFcmToken(ApiClient()));
+    unawaited(syncVoipTokenIfAvailable());
     _ws.connect();
     _startIdlePoll();
     if (_state == LiveKitCallState.idle) {
@@ -232,11 +260,35 @@ class CallProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       if (!_didProactivelyRequestPerms) {
         _didProactivelyRequestPerms = true;
-        if (!(await Permission.microphone.status.isGranted)) {
-          await Permission.microphone.request();
-        }
-        if (Platform.isAndroid && !(await Permission.notification.status.isGranted)) {
-          await Permission.notification.request();
+        if (Platform.isIOS) {
+          // iOS : demander Notifications, Microphone et Caméra pour les appels entrants/vidéo
+          await NotificationService.requestPermissions();
+          if (!(await Permission.microphone.status.isGranted)) {
+            await Permission.microphone.request();
+          }
+          if (!(await Permission.camera.status.isGranted)) {
+            await Permission.camera.request();
+          }
+          // Après l'octroi des notifications sur iOS, resynchroniser FCM et VoIP
+          unawaited(NotificationService.syncFcmToken(ApiClient(), force: true));
+          unawaited(syncVoipTokenIfAvailable(force: true));
+
+          final notifDenied = await Permission.notification.isPermanentlyDenied;
+          final micDenied = await Permission.microphone.isPermanentlyDenied;
+          if ((notifDenied || micDenied) &&
+              promptFullScreenIfMissing &&
+              context != null &&
+              context.mounted) {
+            await _showIosCallPermissionsDialog(context);
+          }
+        } else {
+          if (!(await Permission.microphone.status.isGranted)) {
+            await Permission.microphone.request();
+          }
+          if (Platform.isAndroid &&
+              !(await Permission.notification.status.isGranted)) {
+            await Permission.notification.request();
+          }
         }
       }
       if (Platform.isAndroid &&
@@ -263,6 +315,34 @@ class CallProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool _didPromptBattery = false;
+
+  Future<void> _showIosCallPermissionsDialog(BuildContext context) async {
+    if (!context.mounted) return;
+    final shouldOpen = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Autorisations pour les appels'),
+        content: const Text(
+          'Pour recevoir les appels Apothicare lorsque vous quittez l\'application '
+          'ou que l\'iPhone est verrouillé, activez les Notifications, le Microphone '
+          'et la Caméra dans les Réglages de votre iPhone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Plus tard'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Ouvrir Réglages'),
+          ),
+        ],
+      ),
+    );
+    if (shouldOpen == true) {
+      unawaited(openAppSettings());
+    }
+  }
 
   Future<void> _showBatteryOptimizationDialog(BuildContext context) async {
     if (!context.mounted) return;
@@ -546,6 +626,11 @@ class CallProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   static Future<void> showIncomingCallFromPush(Map<String, dynamic> data) async {
+    // Sur iOS, si le serveur a déjà envoyé le push PushKit VoIP, AppDelegate
+    // affiche déjà l'écran CallKit natif : éviter un doublon.
+    if (!kIsWeb && Platform.isIOS && data['voipSent']?.toString() == '1') {
+      return;
+    }
     await CallNotificationService.showIncomingCall(data);
   }
 

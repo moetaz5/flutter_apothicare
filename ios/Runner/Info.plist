@@ -94,7 +94,7 @@
 	<key>FirebaseAppDelegateProxyEnabled</key>
 	<true/>
 	<key>GIDClientID</key>
-	<string>548867478787-f3as26v2oup5lcvf2ho517hi7qo843je.apps.googleusercontent.com</string>
+	<string>548867478787-rsma9jgeecsh3fs0snibft26e5kng4s1.apps.googleusercontent.com</string>
 	<key>GIDServerClientID</key>
 	<string>548867478787-tmfmjjjuu0g6r74dce3i5r3313gb9ksp.apps.googleusercontent.com</string>
 	<key>CFBundleURLTypes</key>
@@ -104,7 +104,7 @@
 			<string>Editor</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>com.googleusercontent.apps.548867478787-f3as26v2oup5lcvf2ho517hi7qo843je</string>
+				<string>com.googleusercontent.apps.548867478787-rsma9jgeecsh3fs0snibft26e5kng4s1</string>
 			</array>
 		</dict>
 	</array>
@@ -116,8 +116,6 @@
 		<string>comgooglemaps</string>
 		<string>waze</string>
 	</array>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Apothicare peut utiliser le micro pour la capture vidéo et audio.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Apothicare synchronise automatiquement votre calendrier de gardes avec votre agenda.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

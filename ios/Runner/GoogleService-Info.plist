@@ -3,9 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CLIENT_ID</key>
-	<string>548867478787-f3as26v2oup5lcvf2ho517hi7qo843je.apps.googleusercontent.com</string>
+	<string>548867478787-rsma9jgeecsh3fs0snibft26e5kng4s1.apps.googleusercontent.com</string>
 	<key>REVERSED_CLIENT_ID</key>
-	<string>com.googleusercontent.apps.548867478787-f3as26v2oup5lcvf2ho517hi7qo843je</string>
+	<string>com.googleusercontent.apps.548867478787-rsma9jgeecsh3fs0snibft26e5kng4s1</string>
+	<key>ANDROID_CLIENT_ID</key>
+	<string>548867478787-37t01qkkj2i17lij1lad6489hctg6vu2.apps.googleusercontent.com</string>
 	<key>API_KEY</key>
 	<string>AIzaSyALkN1RwpJmA-o8hR3ZAkG_Of5JBZayuSw</string>
 	<key>GCM_SENDER_ID</key>
@@ -13,7 +15,7 @@
 	<key>PLIST_VERSION</key>
 	<string>1</string>
 	<key>BUNDLE_ID</key>
-	<string>tn.gostaff.apothicare</string>
+	<string>com.cnopt.apothicare</string>
 	<key>PROJECT_ID</key>
 	<string>e-pharmacie-47ea8</string>
 	<key>STORAGE_BUCKET</key>
@@ -29,6 +31,6 @@
 	<key>IS_SIGNIN_ENABLED</key>
 	<true></true>
 	<key>GOOGLE_APP_ID</key>
-	<string>1:548867478787:ios:62399b8bc15b2b6ccd8536</string>
+	<string>1:548867478787:ios:0ec10b203094ff52cd8536</string>
 </dict>
 </plist>
