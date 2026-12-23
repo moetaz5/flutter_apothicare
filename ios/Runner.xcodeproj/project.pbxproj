@@ -385,6 +385,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				INFOPLIST_KEY_CFBundleDisplayName = Apothicare;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
 				PRODUCT_BUNDLE_IDENTIFIER = com.cnopt.apothicare;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -568,6 +570,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				INFOPLIST_KEY_CFBundleDisplayName = Apothicare;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
 				PRODUCT_BUNDLE_IDENTIFIER = com.cnopt.apothicare;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -592,6 +596,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				INFOPLIST_KEY_CFBundleDisplayName = Apothicare;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
 				PRODUCT_BUNDLE_IDENTIFIER = com.cnopt.apothicare;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
