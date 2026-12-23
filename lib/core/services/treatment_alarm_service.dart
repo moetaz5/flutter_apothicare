@@ -454,7 +454,7 @@ class TreatmentAlarmService {
 
     // 1. Annuler les anciennes alarmes programmées de cet utilisateur
     final previousIds = StorageService.getScheduledTreatmentAlarmIds(uid);
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         await _nativeAlarmChannel.invokeMethod('cancelAllAlarms');
       } catch (_) {}
@@ -551,6 +551,35 @@ class TreatmentAlarmService {
             continue;
           } catch (e) {
             debugPrint('[TreatmentAlarm] Native Android schedule fallback: $e');
+          }
+        }
+
+        if (Platform.isIOS) {
+          // Sur iOS 26+, utiliser l'API officielle Apple AlarmKit (vraie alarme plein écran
+          // par-dessus l'écran verrouillé, avec Pris ✓ et Rappeler +10 min).
+          // Sur iOS 15–18 ou si refusé, renvoie false et bascule automatiquement sur UNUserNotificationCenter.
+          try {
+            final scheduledByAlarmKit = await _nativeAlarmChannel.invokeMethod<bool>(
+              'scheduleAlarmKit',
+              {
+                'alarmId': notifId,
+                'triggerAtMillis': scheduledDate.millisecondsSinceEpoch,
+                'produit': produit,
+                'posologie': posologie,
+                'timeStr': timeStr,
+                'remainingDays': remaining ?? -1,
+                'isArabic': isAr,
+                'repeatDaily': true,
+                'hour': hour,
+                'minute': minute,
+              },
+            );
+            if (scheduledByAlarmKit == true) {
+              newScheduledIds.add(notifId);
+              continue;
+            }
+          } catch (e) {
+            debugPrint('[TreatmentAlarm] AlarmKit iOS fallback: $e');
           }
         }
 
@@ -750,6 +779,24 @@ class TreatmentAlarmService {
       } catch (_) {}
     }
 
+    if (Platform.isIOS) {
+      try {
+        final ok = await _nativeAlarmChannel.invokeMethod<bool>('scheduleAlarmKit', {
+          'alarmId': snoozeId,
+          'triggerAtMillis': snoozeTime.millisecondsSinceEpoch,
+          'produit': produit,
+          'posologie': posologie,
+          'timeStr': timeStr,
+          'remainingDays': remainingDays ?? -1,
+          'isArabic': isAr,
+          'repeatDaily': false,
+          'hour': snoozeTime.hour,
+          'minute': snoozeTime.minute,
+        });
+        if (ok == true) return;
+      } catch (_) {}
+    }
+
     final texts = _localizedAlarmTexts(
       isAr: isAr,
       produit: produit,
@@ -878,7 +925,7 @@ class TreatmentAlarmService {
   static Future<void> cancelAllTreatmentAlarms({int? userId}) async {
     if (kIsWeb) return;
     _lastKnownMedicaments = [];
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         await _nativeAlarmChannel.invokeMethod('cancelAllAlarms');
       } catch (_) {}

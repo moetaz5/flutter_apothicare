@@ -122,5 +122,7 @@
 	<string>Apothicare synchronise automatiquement votre calendrier de gardes avec votre agenda.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Apothicare synchronise automatiquement votre calendrier de gardes avec votre agenda.</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Apothicare utilise les alarmes système pour vous rappeler la prise de vos traitements en plein écran, même lorsque votre iPhone est verrouillé.</string>
 </dict>
 </plist>

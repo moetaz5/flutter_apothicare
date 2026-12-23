@@ -3,6 +3,10 @@ import UIKit
 import AVFoundation
 import EventKit
 import PushKit
+#if canImport(AlarmKit) && canImport(SwiftUI)
+import AlarmKit
+import SwiftUI
+#endif
 #if canImport(flutter_callkit_incoming)
 import flutter_callkit_incoming
 #endif
@@ -16,6 +20,11 @@ import FirebaseCore
 import FirebaseMessaging
 #endif
 import UserNotifications
+
+#if canImport(AlarmKit) && canImport(SwiftUI)
+@available(iOS 26.0, *)
+nonisolated struct ApothicareAlarmMetadata: AlarmMetadata {}
+#endif
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, PKPushRegistryDelegate {
@@ -159,11 +168,141 @@ import UserNotifications
       case "stopAlarmSound":
         self?.stopTreatmentAlarmSound()
         result(true)
+      case "scheduleAlarmKit":
+        let args = call.arguments as? [String: Any] ?? [:]
+        self?.scheduleAlarmKitIfAvailable(args: args, result: result)
+      case "cancelAllAlarms":
+        self?.cancelAllAlarmKitAlarms()
+        result(true)
       default:
         result(FlutterMethodNotImplemented)
       }
     }
     self.treatmentAlarmChannel = alarmChannel
+  }
+
+  private let alarmKitIdsDefaultsKey = "apothicare_alarmkit_ids"
+
+  private func scheduleAlarmKitIfAvailable(args: [String: Any], result: @escaping FlutterResult) {
+    #if canImport(AlarmKit) && canImport(SwiftUI)
+    if #available(iOS 26.0, *) {
+      let alarmIdInt = (args["alarmId"] as? NSNumber)?.uint64Value ?? 100001
+      let produit = (args["produit"] as? String) ?? "Médicament"
+      let timeStr = (args["timeStr"] as? String) ?? ""
+      let isArabic = (args["isArabic"] as? Bool) ?? false
+      let repeatDaily = (args["repeatDaily"] as? Bool) ?? true
+      let hour = (args["hour"] as? NSNumber)?.intValue ?? 8
+      let minute = (args["minute"] as? NSNumber)?.intValue ?? 0
+      let triggerAtMillis = (args["triggerAtMillis"] as? NSNumber)?.doubleValue ?? 0
+
+      let uuidStr = String(format: "00000000-0000-4000-8000-%012llu", alarmIdInt)
+      guard let uuid = UUID(uuidString: uuidStr) else {
+        result(false)
+        return
+      }
+
+      Task {
+        let manager = AlarmManager.shared
+        var authorized = false
+        switch manager.authorizationState {
+        case .authorized:
+          authorized = true
+        case .notDetermined:
+          do {
+            let state = try await manager.requestAuthorization()
+            authorized = (state == .authorized)
+          } catch {
+            authorized = false
+          }
+        default:
+          authorized = false
+        }
+
+        guard authorized else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+
+        let titleText = isArabic
+          ? "⏰ \(produit)\(timeStr.isEmpty ? "" : " • \(timeStr)")"
+          : "⏰ \(produit)\(timeStr.isEmpty ? "" : " • \(timeStr)")"
+        let stopText = isArabic ? "تم التناول ✓" : "Pris ✓"
+        let snoozeText = isArabic ? "تذكير (+10 د)" : "Rappeler (+10 min)"
+
+        let alertPresentation = AlarmPresentation.Alert(
+          title: LocalizedStringResource(stringLiteral: titleText),
+          stopButton: AlarmButton(
+            text: LocalizedStringResource(stringLiteral: stopText),
+            textColor: .white,
+            systemImageName: "checkmark.circle.fill"
+          ),
+          secondaryButton: AlarmButton(
+            text: LocalizedStringResource(stringLiteral: snoozeText),
+            textColor: .white,
+            systemImageName: "clock.arrow.circlepath"
+          ),
+          secondaryButtonBehavior: .countdown
+        )
+
+        let presentation = AlarmPresentation(alert: alertPresentation)
+        let attributes = AlarmAttributes<ApothicareAlarmMetadata>(
+          presentation: presentation,
+          metadata: ApothicareAlarmMetadata(),
+          tintColor: Color(red: 0.443, green: 0.635, blue: 0.275)
+        )
+
+        let schedule: Alarm.Schedule
+        if repeatDaily {
+          let relTime = Alarm.Schedule.Relative.Time(hour: hour, minute: minute)
+          schedule = .relative(.init(
+            time: relTime,
+            repeats: .weekly([.monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday])
+          ))
+        } else if triggerAtMillis > 0 {
+          schedule = .fixed(Date(timeIntervalSince1970: triggerAtMillis / 1000.0))
+        } else {
+          schedule = .fixed(Date().addingTimeInterval(600))
+        }
+
+        let config = AlarmManager.AlarmConfiguration<ApothicareAlarmMetadata>(
+          countdownDuration: Alarm.CountdownDuration(preAlert: nil, postAlert: 600),
+          schedule: schedule,
+          attributes: attributes,
+          sound: .named("apothicare_alarm.wav")
+        )
+
+        do {
+          try? manager.cancel(id: uuid)
+          _ = try await manager.schedule(id: uuid, configuration: config)
+          var saved = UserDefaults.standard.stringArray(forKey: self.alarmKitIdsDefaultsKey) ?? []
+          if !saved.contains(uuid.uuidString) {
+            saved.append(uuid.uuidString)
+            UserDefaults.standard.set(saved, forKey: self.alarmKitIdsDefaultsKey)
+          }
+          DispatchQueue.main.async { result(true) }
+        } catch {
+          print("[AlarmKit] schedule failed: \(error.localizedDescription)")
+          DispatchQueue.main.async { result(false) }
+        }
+      }
+      return
+    }
+    #endif
+    result(false)
+  }
+
+  private func cancelAllAlarmKitAlarms() {
+    #if canImport(AlarmKit)
+    if #available(iOS 26.0, *) {
+      let saved = UserDefaults.standard.stringArray(forKey: alarmKitIdsDefaultsKey) ?? []
+      for idStr in saved {
+        if let uuid = UUID(uuidString: idStr) {
+          try? AlarmManager.shared.cancel(id: uuid)
+        }
+      }
+      UserDefaults.standard.removeObject(forKey: alarmKitIdsDefaultsKey)
+    }
+    #endif
   }
 
   private func playTreatmentAlarmSound() {
